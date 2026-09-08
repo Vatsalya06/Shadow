@@ -6,6 +6,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter/services.dart';
+
 void main() {
   runApp(const SafetyMapApp());
 }
@@ -46,6 +47,7 @@ class _MapScreenState extends State<MapScreen> {
   LatLng _currentLocation = const LatLng(12.9300, 77.6850);
   double _currentSpeedKmh = 0.0;
   List<CircleMarker> _riskMarkers = [];
+
   @override
   void initState() {
     super.initState();
@@ -109,6 +111,7 @@ class _MapScreenState extends State<MapScreen> {
     const LatLng(17.3850, 78.4867), // Hyderabad Safe Hub
     const LatLng(22.5726, 88.3639), // Kolkata Safe Hub
   ];
+
   final List<CircleMarker> _safetyHeatmapZones = <CircleMarker>[
     CircleMarker(
       point: const LatLng(12.9320, 77.6880),
@@ -415,6 +418,7 @@ class _MapScreenState extends State<MapScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
+
   @override
   Widget build(BuildContext context) {
     final tileUrl = _isDarkMode
@@ -449,13 +453,16 @@ class _MapScreenState extends State<MapScreen> {
               CircleLayer(
                 circles: _safetyHeatmapZones,
               ),
+              CircleLayer(
+                circles: _riskMarkers,
+              ),
               if (_routePoints.isNotEmpty)
                 PolylineLayer(
                   polylines: [
                     Polyline(
                       points: _routePoints,
                       strokeWidth: 4.0,
-                      color: Colors.blue,
+                      color: _getRouteColor(),
                     ),
                   ],
                 ),
@@ -474,27 +481,19 @@ class _MapScreenState extends State<MapScreen> {
                 FloatingActionButton.small(
                   heroTag: 'zoom_in',
                   child: const Icon(Icons.add),
-                  onPressed: () {
-                    final currentZoom = _mapController.camera.zoom;
-                    _mapController.move(_mapController.camera.center, currentZoom + 1);
-                  },
+                  onPressed: _zoomIn,
                 ),
                 const SizedBox(height: 8),
                 FloatingActionButton.small(
                   heroTag: 'zoom_out',
                   child: const Icon(Icons.remove),
-                  onPressed: () {
-                    final currentZoom = _mapController.camera.zoom;
-                    _mapController.move(_mapController.camera.center, currentZoom - 1);
-                  },
+                  onPressed: _zoomOut,
                 ),
                 const SizedBox(height: 8),
                 FloatingActionButton.small(
                   heroTag: 'recenter',
                   child: const Icon(Icons.my_location),
-                  onPressed: () {
-                    _mapController.move(const LatLng(12.9320, 77.6880), 14.0);
-                  },
+                  onPressed: _recenterToUser,
                 ),
               ],
             ),
