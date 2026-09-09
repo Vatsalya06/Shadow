@@ -67,14 +67,30 @@ class MainActivity : FlutterActivity() {
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "getBatteryLevel" -> {
-                    val capacity =
+                    val pct =
                         try {
-                            getSystemService(BatteryManager::class.java)
-                                .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                            // Sticky battery intent respects `dumpsys battery
+                            // set level` and matches real capacity otherwise.
+                            val sticky = registerReceiver(
+                                null,
+                                android.content.IntentFilter(
+                                    Intent.ACTION_BATTERY_CHANGED,
+                                ),
+                            )
+                            val level = sticky?.getIntExtra(
+                                BatteryManager.EXTRA_LEVEL,
+                                -1,
+                            ) ?: -1
+                            val scale = sticky?.getIntExtra(
+                                BatteryManager.EXTRA_SCALE,
+                                100,
+                            ) ?: 100
+                            if (level < 0 || scale <= 0) -1
+                            else (level * 100L / scale).toInt()
                         } catch (_: Exception) {
                             -1
                         }
-                    result.success(capacity)
+                    result.success(pct)
                 }
                 else -> result.notImplemented()
             }
