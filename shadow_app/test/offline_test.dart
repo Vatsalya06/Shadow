@@ -28,8 +28,9 @@ void main() {
   setUpAll(() {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
-    DatabaseHelper.databasePathOverride =
-        Directory.systemTemp.createTempSync('shadow_offline_test').path;
+    DatabaseHelper.databasePathOverride = Directory.systemTemp
+        .createTempSync('shadow_offline_test')
+        .path;
   });
 
   tearDown(() async {
@@ -56,20 +57,21 @@ void main() {
       SosService.instance.locationProvider = () async => null;
       await SosService.instance.activateSOS();
 
-      final activities =
-          await DatabaseHelper.instance.getActivityLogsByType('sos');
+      final activities = await DatabaseHelper.instance.getActivityLogsByType(
+        'sos',
+      );
       expect(activities, isNotEmpty);
     });
   });
 
   group('Airplane mode -> recording path is stored offline', () {
-    test('setRecordingPath attaches to the active SOS log locally',
-        () async {
+    test('setRecordingPath attaches to the active SOS log locally', () async {
       SosService.instance.locationProvider = () async => null;
       await SosService.instance.activateSOS();
 
-      await SosService.instance
-          .setRecordingPath('/local/records/sos_evidence.mp4');
+      await SosService.instance.setRecordingPath(
+        '/local/records/sos_evidence.mp4',
+      );
 
       final logs = await DatabaseHelper.instance.getAllSosLogs();
       expect(logs.single.recordingPath, '/local/records/sos_evidence.mp4');
@@ -80,12 +82,15 @@ void main() {
     test('activity + sos data saved without any backend', () async {
       SosService.instance.locationProvider = () async => null;
       await SosService.instance.activateSOS();
-      await DatabaseHelper.instance
-          .insertActivityLog(ActivityLog(type: 'test', detail: 'offline'));
+      await DatabaseHelper.instance.insertActivityLog(
+        ActivityLog(type: 'test', detail: 'offline'),
+      );
 
       expect((await DatabaseHelper.instance.getAllSosLogs()).length, 1);
-      expect((await DatabaseHelper.instance.getAllActivityLogs()).length,
-          greaterThanOrEqualTo(1));
+      expect(
+        (await DatabaseHelper.instance.getAllActivityLogs()).length,
+        greaterThanOrEqualTo(1),
+      );
     });
   });
 
@@ -109,30 +114,33 @@ void main() {
   });
 
   group('SOS state machine (status UI states)', () {
-    test('inactive -> activated -> cancelled persists cancelled status',
-        () async {
-      SosService.instance.locationProvider = () async => null;
+    test(
+      'inactive -> activated -> cancelled persists cancelled status',
+      () async {
+        SosService.instance.locationProvider = () async => null;
 
-      await SosService.instance.activateSOS();
-      final id = SosService.instance.activeLog!.id;
+        await SosService.instance.activateSOS();
+        final id = SosService.instance.activeLog!.id;
 
-      await SosService.instance.cancelSOS();
-      expect(SosService.instance.phase, SosPhase.completed);
+        await SosService.instance.cancelSOS();
+        expect(SosService.instance.phase, SosPhase.completed);
 
-      expect((await DatabaseHelper.instance.getSosLog(id!))!.status,
-          SosStatus.cancelled);
-    });
+        expect(
+          (await DatabaseHelper.instance.getSosLog(id!))!.status,
+          SosStatus.cancelled,
+        );
+      },
+    );
   });
 
   group('Guardian contacts UI renders', () {
     testWidgets('shows empty state and add button', (tester) async {
       await tester.runAsync(() async {
-        await tester.pumpWidget(
-          const MaterialApp(home: GuardianScreen()),
-        );
-        // Let the database-backed initState query finish on the real event
-        // loop before leaving runAsync; otherwise its future would be left
-        // in flight and later collide with teardown closing the database.
+        // Prime the database connection so the screen's initState query is
+        // never left in flight across test teardown (which closes + deletes
+        // the file); settle on the real event loop, not the fake clock.
+        await DatabaseHelper.instance.database;
+        await tester.pumpWidget(const MaterialApp(home: GuardianScreen()));
         await Future<void>.delayed(const Duration(milliseconds: 200));
         await tester.pump();
       });
@@ -154,8 +162,9 @@ void main() {
   });
 
   group('SOS screen status states', () {
-    testWidgets('shows all three status banners through the lifecycle',
-        (tester) async {
+    testWidgets('shows all three status banners through the lifecycle', (
+      tester,
+    ) async {
       // The record plugin's AudioRecorder() posts a "create" method call on
       // first use; mock the channel so it does not throw in the test harness.
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -171,14 +180,16 @@ void main() {
 
       SosService.instance.locationProvider = () async => null;
 
-      await tester.pumpWidget(const MaterialApp(home: SosScreen()));
+      await tester.runAsync(() async {
+        // Prime the DB connection before the widget's initState / SOS writes.
+        await DatabaseHelper.instance.database;
+        await tester.pumpWidget(const MaterialApp(home: SosScreen()));
+      });
       await tester.pump();
       expect(find.text('SOS Inactive'), findsOneWidget);
 
       // SOS activation writes to SQLite; run on the real event loop.
-      await tester.runAsync(
-        () => SosService.instance.activateSOS(),
-      );
+      await tester.runAsync(() => SosService.instance.activateSOS());
       await tester.pump();
       expect(find.text('SOS Activated'), findsOneWidget);
 

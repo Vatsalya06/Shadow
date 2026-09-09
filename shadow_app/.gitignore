@@ -12,6 +12,10 @@
 .swiftpm/
 migrate_working_dir/
 
+# The repository root carries a Python .gitignore whose unanchored `lib/`
+# rule would swallow this Flutter source tree. Re-include the Dart library.
+!lib/
+
 # IntelliJ related
 *.iml
 *.ipr
@@ -39,10 +43,13 @@ app.*.symbols
 # Obfuscation related
 app.*.map.json
 
-# Android Studio will place build artifacts here
+# Android Studio / Gradle will place build artifacts here
 /android/app/debug
 /android/app/profile
 /android/app/release
+/android/.gradle/
+/android/.kotlin/
+/android/local.properties
 
 # Widget Preview related
 .widget_preview/

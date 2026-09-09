@@ -15,6 +15,12 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Notifications for safety check-in prompts (Android 13+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Fake-call full-screen notification (Android 14+ needs the explicit grant) -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Offline SOS guardian alerts: SMS to contacts (runtime-granted) -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <!-- Offline SOS: auto-dial the first guardian (runtime-granted) -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
 
     <application
         android:label="SHADOW"
@@ -57,6 +63,15 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <!-- Package visibility for placing/opening calls from the SOS flow -->
+        <intent>
+            <action android:name="android.intent.action.DIAL"/>
+            <data android:scheme="tel"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.CALL"/>
+            <data android:scheme="tel"/>
         </intent>
     </queries>
 </manifest>

@@ -42,8 +42,9 @@ dependencies:
   camera: ^0.12.1
   record: ^7.1.1
   flutter_local_notifications: ^19.4.0
-  speech_to_text: ^7.4.0
-
+  audioplayers: ^6.8.1
+  timezone: ^0.10.1
+  flutter_timezone: ^5.1.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -67,6 +68,9 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  assets:
+    - assets/sounds/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

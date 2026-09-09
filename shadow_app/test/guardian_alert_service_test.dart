@@ -1,0 +1,206 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'package:shadow_safety/data/database/database_helper.dart';
+import 'package:shadow_safety/data/models/user.dart';
+import 'package:shadow_safety/features/sos/guardian_alert_service.dart';
+import 'package:shadow_safety/features/sos/sos_service.dart';
+
+class _RecordingGateway implements GuardianAlertGateway {
+  final List<(String phone, String message)> sms = [];
+  final List<String> dials = [];
+  bool smsResult = true;
+
+  @override
+  Future<bool> sendSms(String phone, String message) async {
+    sms.add((phone, message));
+    return smsResult;
+  }
+
+  @override
+  Future<bool> dial(String phone) async {
+    dials.add(phone);
+    return true;
+  }
+}
+
+void main() {
+  late Directory tempDir;
+  late _RecordingGateway gateway;
+
+  setUpAll(() {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    tempDir = Directory.systemTemp.createTempSync('shadow_guardian_test');
+    DatabaseHelper.databasePathOverride = tempDir.path;
+  });
+
+  setUp(() async {
+    await DatabaseHelper.instance.deleteDatabase();
+    gateway = _RecordingGateway();
+    GuardianAlertService.instance.gateway = gateway;
+    GuardianAlertService.instance.resetForTest();
+  });
+
+  tearDown(() async {
+    GuardianAlertService.instance.resetForTest();
+    SosService.instance.reset();
+    await DatabaseHelper.instance.deleteDatabase();
+  });
+
+  group('buildMessage', () {
+    test('embeds the live location and a maps link when available', () {
+      final body = GuardianAlertService.buildMessage(
+        message: 'Come home',
+        latitude: 28.6139,
+        longitude: 77.2090,
+      );
+      expect(body, contains('Come home'));
+      expect(body, contains('My location: 28.6139, 77.209'));
+      expect(body, contains('https://maps.google.com/?q=28.6139,77.209'));
+      expect(body, contains('SHADOW safety app'));
+    });
+
+    test(
+      'falls back to a generic SOS line and omits location when missing',
+      () {
+        final body = GuardianAlertService.buildMessage(
+          message: '',
+          latitude: null,
+          longitude: null,
+        );
+        expect(body, isNot(contains('maps.google.com')));
+      },
+    );
+
+    test('normalizes phone numbers', () {
+      expect(
+        GuardianAlertService.normalizePhone('+91 98765 43210'),
+        '+919876543210',
+      );
+      expect(GuardianAlertService.normalizePhone(' 112-aa '), '112');
+    });
+  });
+
+  group('alert', () {
+    test('does nothing when there are no guardians', () async {
+      await GuardianAlertService.instance.alert(
+        message: 'help',
+        latitude: null,
+        longitude: null,
+      );
+      expect(gateway.sms, isEmpty);
+      expect(gateway.dials, isEmpty);
+    });
+
+    test('texts every guardian and auto-dials the first', () async {
+      final db = DatabaseHelper.instance;
+      await db.insertUser(User(name: 'Mom', phone: '+91 98765 43210'));
+      await db.insertUser(User(name: 'Dad', phone: '123-456-7890'));
+
+      await GuardianAlertService.instance.alert(
+        message: 'Help me',
+        latitude: 28.6,
+        longitude: 77.2,
+      );
+
+      expect(gateway.sms.map((s) => s.$1).toSet(), {
+        '1234567890',
+        '+919876543210',
+      });
+      for (final (_, message) in gateway.sms) {
+        expect(message, contains('Help me'));
+        expect(message, contains('maps.google.com/?q=28.6,77.2'));
+      }
+      expect(gateway.dials, ['1234567890'],
+          reason: 'auto-dial the first (most recently added) guardian');
+      expect(GuardianAlertService.instance.recipients.length, 2);
+      expect(GuardianAlertService.instance.anyFailed, isFalse);
+    });
+
+    test('adds 112 only when the "text 112" toggle is enabled', () async {
+      final db = DatabaseHelper.instance;
+      await db.insertUser(User(name: 'Mom', phone: '9876543210'));
+
+      await GuardianAlertService.instance.alert(
+        message: 'test',
+        latitude: null,
+        longitude: null,
+      );
+      expect(gateway.sms.map((s) => s.$1), ['9876543210']);
+
+      await GuardianAlertService.instance.setText112(true);
+      gateway.sms.clear();
+      gateway.dials.clear();
+      await GuardianAlertService.instance.alert(
+        message: 'test',
+        latitude: null,
+        longitude: null,
+      );
+      expect(gateway.sms.map((s) => s.$1), ['9876543210', '112']);
+      expect(gateway.dials, ['9876543210'], reason: '112 is never auto-dialed');
+    });
+
+    test('records a failed SMS so the UI can offer a retry', () async {
+      await DatabaseHelper.instance.insertUser(
+        User(name: 'Mom', phone: '9876543210'),
+      );
+      gateway.smsResult = false;
+
+      await GuardianAlertService.instance.alert(
+        message: 'help',
+        latitude: null,
+        longitude: null,
+      );
+
+      expect(GuardianAlertService.instance.recipients.single.sent, isFalse);
+      expect(GuardianAlertService.instance.anyFailed, isTrue);
+    });
+  });
+
+  group('SosService integration', () {
+    test('activation invokes the guardian-alert hook with location', () async {
+      final calls = <({String message, double? lat, double? lng})>[];
+      SosService.instance.onSosActivated =
+          ({required message, required latitude, required longitude}) async {
+            calls.add((message: message, lat: latitude, lng: longitude));
+          };
+      SosService.instance.locationProvider = () async => Position(
+        latitude: 11.5,
+        longitude: 76.9,
+        timestamp: DateTime.now(),
+        accuracy: 5,
+        altitude: 0,
+        altitudeAccuracy: 0,
+        heading: 0,
+        headingAccuracy: 0,
+        speed: 0,
+        speedAccuracy: 0,
+      );
+
+      await SosService.instance.activateSOS(message: 'panic');
+
+      expect(calls.length, 1);
+      expect(calls.single.message, 'panic');
+      expect(calls.single.lat, 11.5);
+      expect(calls.single.lng, 76.9);
+      expect(calls.single.lat, isNotNull);
+      expect(calls.single.lng, isNotNull);
+    });
+
+    test('a failing hook never breaks SOS activation', () async {
+      SosService.instance.onSosActivated =
+          ({required message, required latitude, required longitude}) async {
+            throw StateError('network down');
+          };
+      SosService.instance.locationProvider = () async => null;
+
+      final ok = await SosService.instance.activateSOS();
+      expect(ok, isTrue);
+      expect(SosService.instance.phase, SosPhase.activated);
+    });
+  });
+}

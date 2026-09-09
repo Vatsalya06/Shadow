@@ -1,0 +1,518 @@
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:sqflite/sqflite.dart';
+import 'package:path/path.dart';
+
+import '../models/user.dart';
+import '../models/sos_log.dart';
+import '../models/activity_log.dart';
+import '../models/cached_risk_data.dart';
+import '../models/voice_print.dart';
+import '../../features/fake_call/fake_call_schedule.dart';
+import '../models/emergency_contact.dart';
+
+class DatabaseHelper {
+  DatabaseHelper._privateConstructor();
+  static final DatabaseHelper instance = DatabaseHelper._privateConstructor();
+
+  static const String dbName = 'shadow_safety.db';
+  static const int dbVersion = 4;
+
+  static const String tableUsers = 'users';
+  static const String tableSosLogs = 'sos_logs';
+  static const String tableActivityLogs = 'activity_logs';
+  static const String tableCachedRiskData = 'cached_risk_data';
+  static const String tableVoicePrints = 'voice_prints';
+  static const String tableFakeCallSchedules = 'fake_call_schedules';
+  static const String tableEmergencyContacts = 'emergency_contacts';
+  static const String tableSettings = 'settings';
+
+  Database? _database;
+
+  @visibleForTesting
+  static String? databasePathOverride;
+
+  Future<Database> get database async {
+    _database ??= await _initDatabase();
+    return _database!;
+  }
+
+  Future<Database> _initDatabase() async {
+    final databasesPath = databasePathOverride ?? await getDatabasesPath();
+    final path = join(databasesPath, dbName);
+    return openDatabase(
+      path,
+      version: dbVersion,
+      onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
+      onConfigure: (db) async {
+        await db.execute('PRAGMA foreign_keys = ON');
+      },
+    );
+  }
+
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS $tableVoicePrints (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          safe_word TEXT NOT NULL,
+          wav_path TEXT NOT NULL,
+          fingerprint_json TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        )
+      ''');
+    }
+    if (oldVersion < 3) {
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS $tableFakeCallSchedules (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          caller_name TEXT NOT NULL,
+          mode TEXT NOT NULL,
+          hour INTEGER NOT NULL DEFAULT 0,
+          minute INTEGER NOT NULL DEFAULT 0,
+          interval_minutes INTEGER NOT NULL DEFAULT 30,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL,
+          last_triggered_at TEXT
+        )
+      ''');
+    }
+    if (oldVersion < 4) {
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS $tableEmergencyContacts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          phone TEXT NOT NULL,
+          deletable INTEGER NOT NULL DEFAULT 1,
+          sort_order INTEGER NOT NULL DEFAULT 0
+        )
+      ''');
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS $tableSettings (
+          key TEXT PRIMARY KEY,
+          value TEXT
+        )
+      ''');
+      await seedEmergencyContacts(db);
+    }
+  }
+
+  /// Compulsory India-wide emergency numbers. Non-deletable.
+  static const List<Map<String, Object>> _emergencySeed = [
+    {'name': '112 Emergency (Unified)', 'phone': '112', 'sort_order': 1},
+    {'name': 'Police', 'phone': '100', 'sort_order': 2},
+    {'name': 'Ambulance', 'phone': '108', 'sort_order': 3},
+    {'name': 'Women Helpline', 'phone': '1091', 'sort_order': 4},
+    {'name': 'Child Helpline', 'phone': '1098', 'sort_order': 5},
+    {'name': 'Fire', 'phone': '101', 'sort_order': 6},
+  ];
+
+  Future<void> seedEmergencyContacts(Database db) async {
+    for (final entry in _emergencySeed) {
+      await db.insert(tableEmergencyContacts, {
+        'name': entry['name'],
+        'phone': entry['phone'],
+        'deletable': 0,
+        'sort_order': entry['sort_order'],
+      });
+    }
+  }
+
+  Future<void> _onCreate(Database db, int version) async {
+    await db.execute('''
+      CREATE TABLE $tableUsers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        phone TEXT,
+        email TEXT,
+        created_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE $tableSosLogs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp TEXT NOT NULL,
+        latitude REAL,
+        longitude REAL,
+        message TEXT,
+        recording_path TEXT,
+        status TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE $tableActivityLogs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type TEXT NOT NULL,
+        detail TEXT NOT NULL,
+        timestamp TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE $tableCachedRiskData (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        latitude REAL NOT NULL,
+        longitude REAL NOT NULL,
+        risk_score REAL,
+        risk_level TEXT,
+        extra_data TEXT,
+        cached_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE $tableVoicePrints (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        safe_word TEXT NOT NULL,
+        wav_path TEXT NOT NULL,
+        fingerprint_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE $tableFakeCallSchedules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        caller_name TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        hour INTEGER NOT NULL DEFAULT 0,
+        minute INTEGER NOT NULL DEFAULT 0,
+        interval_minutes INTEGER NOT NULL DEFAULT 30,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        last_triggered_at TEXT
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE $tableEmergencyContacts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        phone TEXT NOT NULL,
+        deletable INTEGER NOT NULL DEFAULT 1,
+        sort_order INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE $tableSettings (
+        key TEXT PRIMARY KEY,
+        value TEXT
+      )
+    ''');
+
+    await seedEmergencyContacts(db);
+  }
+
+  Future<void> close() async {
+    final db = _database;
+    if (db != null) {
+      await db.close();
+      _database = null;
+    }
+  }
+
+  Future<void> deleteDatabase() async {
+    await close();
+    final databasesPath = databasePathOverride ?? await getDatabasesPath();
+    final path = join(databasesPath, dbName);
+    await databaseFactory.deleteDatabase(path);
+  }
+
+  // ==============================
+  // USERS
+  // ==============================
+  Future<int> insertUser(User user) async {
+    final db = await database;
+    return db.insert(tableUsers, user.toMap()..remove('id'));
+  }
+
+  Future<List<User>> getAllUsers() async {
+    final db = await database;
+    final rows = await db.query(tableUsers, orderBy: 'created_at DESC');
+    return rows.map((m) => User.fromMap(m)).toList();
+  }
+
+  Future<User?> getUser(int id) async {
+    final db = await database;
+    final rows = await db.query(
+      tableUsers,
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return User.fromMap(rows.first);
+  }
+
+  Future<int> updateUser(User user) async {
+    final db = await database;
+    final id = user.id;
+    if (id == null) {
+      throw ArgumentError('User must have an id to update');
+    }
+    return db.update(
+      tableUsers,
+      user.toMap(),
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<int> deleteUser(int id) async {
+    final db = await database;
+    return db.delete(tableUsers, where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ==============================
+  // SOS LOGS
+  // ==============================
+  Future<int> insertSosLog(SosLog log) async {
+    final db = await database;
+    return db.insert(tableSosLogs, log.toMap()..remove('id'));
+  }
+
+  Future<List<SosLog>> getAllSosLogs() async {
+    final db = await database;
+    final rows = await db.query(tableSosLogs, orderBy: 'timestamp DESC');
+    return rows.map((m) => SosLog.fromMap(m)).toList();
+  }
+
+  Future<SosLog?> getSosLog(int id) async {
+    final db = await database;
+    final rows = await db.query(
+      tableSosLogs,
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return SosLog.fromMap(rows.first);
+  }
+
+  Future<List<SosLog>> getSosLogsByStatus(SosStatus status) async {
+    final db = await database;
+    final rows = await db.query(
+      tableSosLogs,
+      where: 'status = ?',
+      whereArgs: [status.name],
+      orderBy: 'timestamp DESC',
+    );
+    return rows.map((m) => SosLog.fromMap(m)).toList();
+  }
+
+  Future<int> updateSosLog(SosLog log) async {
+    final db = await database;
+    final id = log.id;
+    if (id == null) {
+      throw ArgumentError('SosLog must have an id to update');
+    }
+    return db.update(
+      tableSosLogs,
+      log.toMap(),
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<int> deleteSosLog(int id) async {
+    final db = await database;
+    return db.delete(tableSosLogs, where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ==============================
+  // ACTIVITY LOGS
+  // ==============================
+  Future<int> insertActivityLog(ActivityLog log) async {
+    final db = await database;
+    return db.insert(tableActivityLogs, log.toMap()..remove('id'));
+  }
+
+  Future<List<ActivityLog>> getAllActivityLogs() async {
+    final db = await database;
+    final rows = await db.query(tableActivityLogs, orderBy: 'timestamp DESC');
+    return rows.map((m) => ActivityLog.fromMap(m)).toList();
+  }
+
+  Future<List<ActivityLog>> getActivityLogsByType(String type) async {
+    final db = await database;
+    final rows = await db.query(
+      tableActivityLogs,
+      where: 'type = ?',
+      whereArgs: [type],
+      orderBy: 'timestamp DESC',
+    );
+    return rows.map((m) => ActivityLog.fromMap(m)).toList();
+  }
+
+  Future<int> deleteActivityLog(int id) async {
+    final db = await database;
+    return db.delete(tableActivityLogs, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<int> clearActivityLogs() async {
+    final db = await database;
+    return db.delete(tableActivityLogs);
+  }
+
+  // ==============================
+  // CACHED RISK DATA
+  // ==============================
+  Future<int> insertCachedRiskData(CachedRiskData data) async {
+    final db = await database;
+    return db.insert(tableCachedRiskData, data.toMap()..remove('id'));
+  }
+
+  Future<List<CachedRiskData>> getAllCachedRiskData() async {
+    final db = await database;
+    final rows = await db.query(tableCachedRiskData, orderBy: 'cached_at DESC');
+    return rows.map((m) => CachedRiskData.fromMap(m)).toList();
+  }
+
+  Future<CachedRiskData?> getCachedRiskDataById(int id) async {
+    final db = await database;
+    final rows = await db.query(
+      tableCachedRiskData,
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return CachedRiskData.fromMap(rows.first);
+  }
+
+  Future<List<CachedRiskData>> getCachedRiskDataNear(
+    double latitude,
+    double longitude,
+    double radiusMeters,
+  ) async {
+    final db = await database;
+    final rows = await db.query(tableCachedRiskData);
+    final latDelta = radiusMeters / 111320.0;
+    final lngDelta = radiusMeters /
+        (111320.0 *
+            (latitude == 0
+                ? 1.0
+                : cos(latitude * pi / 180.0).abs().clamp(0.01, 1.0)));
+
+    final filtered = rows.where((r) {
+      final lat = (r['latitude'] as num).toDouble();
+      final lng = (r['longitude'] as num).toDouble();
+      final inLat = (lat - latitude).abs() <= latDelta;
+      final inLng = (lng - longitude).abs() <= lngDelta;
+      return inLat && inLng;
+    }).toList();
+
+    filtered.sort((a, b) => (b['cached_at'] as String)
+        .compareTo(a['cached_at'] as String));
+    return filtered.map((m) => CachedRiskData.fromMap(m)).toList();
+  }
+
+  Future<int> deleteCachedRiskData(int id) async {
+    final db = await database;
+    return db.delete(tableCachedRiskData, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<int> clearCachedRiskData() async {
+    final db = await database;
+    return db.delete(tableCachedRiskData);
+  }
+
+  // ==============================
+  // VOICE PRINTS
+  // ==============================
+  /// Only one voiceprint is active at a time; enrolling replaces any
+  /// previous one.
+  Future<int> saveVoicePrint(VoicePrint print) async {
+    final db = await database;
+    await db.delete(tableVoicePrints);
+    final map = print.toMap()..remove('id');
+    return db.insert(tableVoicePrints, map);
+  }
+
+  Future<VoicePrint?> getVoicePrint() async {
+    final db = await database;
+    final rows = await db.query(tableVoicePrints, orderBy: 'created_at DESC', limit: 1);
+    if (rows.isEmpty) return null;
+    return VoicePrint.fromMap(rows.first);
+  }
+
+  Future<int> clearVoicePrints() async {
+    final db = await database;
+    return db.delete(tableVoicePrints);
+  }
+
+  // ==============================
+  // FAKE CALL SCHEDULES
+  // ==============================
+  Future<int> insertFakeCallSchedule(FakeCallSchedule schedule) async {
+    final db = await database;
+    return db.insert(tableFakeCallSchedules, schedule.toMap()..remove('id'));
+  }
+
+  Future<List<FakeCallSchedule>> getAllFakeCallSchedules() async {
+    final db = await database;
+    final rows = await db.query(tableFakeCallSchedules,
+        orderBy: 'created_at DESC');
+    return rows.map((m) => FakeCallSchedule.fromMap(m)).toList();
+  }
+
+  Future<int> updateFakeCallSchedule(FakeCallSchedule schedule) async {
+    final db = await database;
+    final id = schedule.id;
+    if (id == null) {
+      throw ArgumentError('Schedule must have an id to update');
+    }
+    return db.update(tableFakeCallSchedules, schedule.toMap(),
+        where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<int> deleteFakeCallSchedule(int id) async {
+    final db = await database;
+    return db.delete(tableFakeCallSchedules, where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ==============================
+  // EMERGENCY CONTACTS
+  // ==============================
+  Future<int> insertEmergencyContact(EmergencyContact contact) async {
+    final db = await database;
+    return db.insert(tableEmergencyContacts, contact.toMap()..remove('id'));
+  }
+
+  Future<List<EmergencyContact>> getAllEmergencyContacts() async {
+    final db = await database;
+    final rows = await db.query(tableEmergencyContacts,
+        orderBy: 'sort_order ASC, id ASC');
+    return rows.map((m) => EmergencyContact.fromMap(m)).toList();
+  }
+
+  Future<int> deleteEmergencyContact(int id) async {
+    final db = await database;
+    return db.delete(tableEmergencyContacts, where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ==============================
+  // SETTINGS (key/value)
+  // ==============================
+  Future<String?> getSetting(String key) async {
+    final db = await database;
+    final rows = await db.query(tableSettings,
+        where: 'key = ?', whereArgs: [key], limit: 1);
+    if (rows.isEmpty) return null;
+    return rows.first['value'] as String?;
+  }
+
+  Future<void> setSetting(String key, String value) async {
+    final db = await database;
+    await db.insert(
+      tableSettings,
+      {'key': key, 'value': value},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+}
