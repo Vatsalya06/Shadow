@@ -25,9 +25,23 @@ class _FakeCallScreenState extends State<FakeCallScreen> {
   int _ringSeconds = 0;
   int _callSeconds = 0;
   bool _muted = false;
-  bool _sirenOn = false;
   String _caller = 'Mom';
   Timer? _ticker;
+
+  static const List<String> _suggestedLines = [
+    '“I’m just around the corner — give me five minutes.”',
+    '“I have to take this. Sorry, can you hold on a second?”',
+    '“Yes, I got it. I’ll call you right back.”',
+    '“Let me step outside, it’s loud here.”',
+    '“Sure, I can make it. I’ll confirm in ten.”',
+  ];
+
+  static const List<String> _callTips = [
+    'Keep the phone to your ear and walk away while talking.',
+    'The longer you stay “in the call”, the more believable it looks.',
+    'Pause and nod sometimes — real calls aren’t constant talking.',
+    'Mute before you actually need to say something nearby.',
+  ];
 
   @override
   void initState() {
@@ -65,7 +79,7 @@ class _FakeCallScreenState extends State<FakeCallScreen> {
     FakeCallScheduler.instance.removeListener(_onSchedulesChange);
     _ticker?.cancel();
     _contactController.dispose();
-    SoundPlayer.instance.stopAll(); // never leave a siren running
+    SoundPlayer.instance.stopAll(); // never leave a ringtone running
     super.dispose();
   }
 
@@ -94,18 +108,68 @@ class _FakeCallScreenState extends State<FakeCallScreen> {
     setState(() {
       _stage = _FakeCallStage.ended;
       _callSeconds = 0;
-      _sirenOn = false;
     });
     SoundPlayer.instance.stopAll();
   }
 
-  void _toggleSiren() {
-    setState(() => _sirenOn = !_sirenOn);
-    if (_sirenOn) {
-      SoundPlayer.instance.playSiren();
-    } else {
-      SoundPlayer.instance.stopAll();
-    }
+  void _showSuggestions() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF10261C),
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'What to say in the call',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 12),
+              for (final line in _suggestedLines)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Text(
+                    line,
+                    style: TextStyle(color: Colors.grey[300], fontSize: 15),
+                  ),
+                ),
+              const Divider(color: Colors.white24),
+              for (final tip in _callTips)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.only(top: 1),
+                        child: Icon(Icons.tips_and_updates,
+                            size: 16, color: Colors.amber),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          tip,
+                          style: TextStyle(
+                            color: Colors.grey[400],
+                            fontSize: 14,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   String _format(int totalSeconds) {
@@ -171,16 +235,33 @@ class _FakeCallScreenState extends State<FakeCallScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 12),
-          OutlinedButton.icon(
-            onPressed: _toggleSiren,
-            icon: _sirenOn
-                ? const Icon(Icons.graphic_eq)
-                : const Icon(Icons.volume_off),
-            label: Text(
-              _sirenOn
-                  ? 'Police siren — ON'
-                  : 'Police siren (attract attention)',
+          const SizedBox(height: 16),
+          Card(
+            color: Colors.amber.shade50,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: const [
+                  Row(
+                    children: [
+                      Icon(Icons.lightbulb_outline,
+                          color: Color(0xFFB26A00), size: 18),
+                      SizedBox(width: 8),
+                      Text(
+                        'Suggested things to say',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
+                  SizedBox(height: 8),
+                  Text('“I’m almost there — give me five minutes.”'),
+                  SizedBox(height: 4),
+                  Text('“I have to take this, sorry. Can you hold?"'),
+                  SizedBox(height: 4),
+                  Text('“Yes, got it. I’ll call you right back.”'),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 32),
@@ -223,7 +304,7 @@ class _FakeCallScreenState extends State<FakeCallScreen> {
                     autofocus: true,
                     decoration: const InputDecoration(
                       labelText: 'Caller name',
-                      hintText: 'e.g. Mom, Boss, Police',
+                      hintText: 'e.g. Mom, Boss, Brother',
                       border: OutlineInputBorder(),
                     ),
                   ),
@@ -443,10 +524,10 @@ class _FakeCallScreenState extends State<FakeCallScreen> {
                   onTap: () => setState(() => _muted = !_muted),
                 ),
                 _CallButton(
-                  icon: _sirenOn ? Icons.graphic_eq : Icons.warning_amber,
-                  color: _sirenOn ? Colors.orange : Colors.grey.shade700,
-                  label: _sirenOn ? 'Siren ON' : 'Siren',
-                  onTap: _toggleSiren,
+                  icon: Icons.lightbulb_outline,
+                  color: Colors.amber.shade700,
+                  label: 'Suggestions',
+                  onTap: _showSuggestions,
                 ),
                 _CallButton(
                   icon: Icons.call_end,

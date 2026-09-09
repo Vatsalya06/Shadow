@@ -15,9 +15,6 @@ class _RecordingSoundPlayer implements SoundPlayer {
   Future<void> playRingtone() async => calls.add('ringtone');
 
   @override
-  Future<void> playSiren() async => calls.add('siren');
-
-  @override
   Future<void> stopAll() async => calls.add('stop');
 }
 
@@ -133,7 +130,7 @@ void main() {
   });
 
   group('SoundPlayer', () {
-    test('debug instance records ringtone/siren/stop calls', () async {
+    test('debug instance records ringtone/stop calls', () async {
       final fake = _RecordingSoundPlayer();
       SoundPlayer.debugSetInstance(fake);
       // Restore with another recording fake (building the real audioplayers
@@ -141,9 +138,8 @@ void main() {
       addTearDown(() => SoundPlayer.debugSetInstance(_RecordingSoundPlayer()));
 
       await SoundPlayer.instance.playRingtone();
-      await SoundPlayer.instance.playSiren();
       await SoundPlayer.instance.stopAll();
-      expect(fake.calls, ['ringtone', 'siren', 'stop']);
+      expect(fake.calls, ['ringtone', 'stop']);
     });
   });
 
