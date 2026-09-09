@@ -116,6 +116,25 @@ void main() {
     expect(near.first.riskLevel, 'MED');
   });
 
+  test('upsertManyCachedRiskData inserts new rows and keeps existing ones',
+      () async {
+    final helper = DatabaseHelper.instance;
+    await helper.insertCachedRiskData(
+      CachedRiskData(latitude: 28.6139, longitude: 77.2090, riskLevel: 'LOW'),
+    );
+
+    await helper.upsertManyCachedRiskData([
+      CachedRiskData(latitude: 12.9716, longitude: 77.5946, riskLevel: 'HIGH'),
+      CachedRiskData(latitude: 13.0827, longitude: 80.2707, riskLevel: 'MED'),
+    ]);
+
+    final all = await helper.getAllCachedRiskData();
+    expect(all.length, 3);
+    expect(all.any((r) => r.riskLevel == 'HIGH'), isTrue);
+    expect(all.where((r) => r.riskLevel == 'LOW'), hasLength(1),
+        reason: 'existing rows are preserved');
+  });
+
   test('sos status filter returns only matching statuses', () async {
     final helper = DatabaseHelper.instance;
     await helper.insertSosLog(

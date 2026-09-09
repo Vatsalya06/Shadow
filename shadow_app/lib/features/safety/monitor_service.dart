@@ -4,12 +4,15 @@ import 'package:flutter/widgets.dart';
 
 import '../sos/guardian_alert_service.dart';
 import '../sos/low_battery_alert.dart';
+import 'risk/high_risk_zone_monitor.dart';
 
 /// Background duties that must tick while the process is alive:
 ///  1. Flush the guardian outbox regularly so queued SOS SMS/recordings go
 ///     out automatically once signal returns.
 ///  2. Low-battery guardian status once per low-battery episode (with ETA).
-///  3. Run both again immediately when the app returns to the foreground.
+///  3. Crime-risk heatmap check: guardian alert once per High/Critical zone
+///     episode + safe-route warning while a destination is set.
+///  4. Run all of the above again immediately on app foreground.
 /// The Android foreground service (ShadowMonitorService) keeps the process
 /// resident so these timers keep running while other apps are in use.
 class MonitorService with WidgetsBindingObserver {
@@ -35,6 +38,9 @@ class MonitorService with WidgetsBindingObserver {
     } catch (_) {}
     try {
       await LowBatteryAlert.instance.poll();
+    } catch (_) {}
+    try {
+      await HighRiskZoneMonitor.instance.poll();
     } catch (_) {}
   }
 

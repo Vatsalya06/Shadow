@@ -388,6 +388,27 @@ class DatabaseHelper {
     return db.insert(tableCachedRiskData, data.toMap()..remove('id'));
   }
 
+  /// Bulk upsert for the team's heatmap feed. Rows with an id replace the
+  /// existing row (ConflictAlgorithm.replace); rows without an id append.
+  Future<void> upsertManyCachedRiskData(List<CachedRiskData> data) async {
+    final db = await database;
+    final batch = db.batch();
+    for (final item in data) {
+      final map = item.toMap();
+      final id = map['id'];
+      map.remove('id');
+      if (id != null) {
+        map['id'] = id;
+      }
+      batch.insert(
+        tableCachedRiskData,
+        map,
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
   Future<List<CachedRiskData>> getAllCachedRiskData() async {
     final db = await database;
     final rows = await db.query(tableCachedRiskData, orderBy: 'cached_at DESC');
