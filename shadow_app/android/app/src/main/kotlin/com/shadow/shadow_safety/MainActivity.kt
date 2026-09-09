@@ -1,14 +1,17 @@
 package com.shadow.shadow_safety
 
 import android.Manifest
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {
     private companion object {
@@ -34,6 +37,11 @@ class MainActivity : FlutterActivity() {
                         val phone = call.argument<String>("phone") ?: ""
                         val message = call.argument<String>("message") ?: ""
                         requestSmsAndSend(phone, message, result)
+                    }
+                    "sendVideo" -> {
+                        val phone = call.argument<String>("phone") ?: ""
+                        val path = call.argument<String>("path") ?: ""
+                        sendVideo(phone, path, result)
                     }
                     "dial" -> {
                         val phone = call.argument<String>("phone") ?: ""
@@ -82,6 +90,44 @@ class MainActivity : FlutterActivity() {
             return
         }
         launchCall(phone, result, forceCall = true)
+    }
+
+    /// Sends a saved SOS recording to a phone number as an MMS-style
+    /// multimedia message. SAF components need a content:// URI, so the
+    /// internal recording file is exposed through the app's FileProvider.
+    /// Returns true when the MMS transaction was accepted by the telephony
+    /// stack (actual delivery depends on carrier MMS/APN configuration and
+    /// carrier size limits).
+    private fun sendVideo(phone: String, path: String, result: MethodChannel.Result) {
+        try {
+            val file = File(path)
+            if (!file.exists()) {
+                result.success(false)
+                return
+            }
+            val uri: Uri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                file,
+            )
+            val sentIntent = PendingIntent.getBroadcast(
+                this,
+                0,
+                Intent("SHADOW_MMS_SENT").setPackage(packageName),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+            SmsManager.getDefault()
+                .sendMultimediaMessage(
+                    this,
+                    uri,
+                    null,
+                    null,
+                    sentIntent,
+                )
+            result.success(true)
+        } catch (_: Exception) {
+            result.success(false)
+        }
     }
 
     private fun launchCall(phone: String, result: MethodChannel.Result, forceCall: Boolean) {

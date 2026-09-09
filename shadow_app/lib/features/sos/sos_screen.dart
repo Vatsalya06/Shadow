@@ -439,15 +439,20 @@ class _SosRecordingPanelState extends State<_SosRecordingPanel> {
     );
   }
 
-  Widget _recordingIndicator(BuildContext context) {
-    return const Row(
+Widget _recordingIndicator(BuildContext context) {
+    final segment = RecordingService.instance.segmentNumber;
+    return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(Icons.fiber_manual_record, color: Colors.red, size: 16),
-        SizedBox(width: 6),
+        const Icon(Icons.fiber_manual_record, color: Colors.red, size: 16),
+        const SizedBox(width: 6),
         Text(
-          'Recording',
-          style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold),
+          segment > 1 ? 'Recording · segment $segment' : 'Recording',
+          style: const TextStyle(
+            color: Colors.red,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ],
     );
@@ -584,6 +589,59 @@ class _GuardianAlertCardState extends State<_GuardianAlertCard> {
                   icon: const Icon(Icons.refresh, size: 18),
                   label: const Text('Retry guardian alerts'),
                 ),
+              ],
+              const SizedBox(height: 8),
+              if (service.recordingSending)
+                const Row(
+                  children: [
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Sending recording to guardians…',
+                        style: TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                    ),
+                  ],
+                )
+              else if (service.lastRecordingNote != null) ...[
+                Row(
+                  children: [
+                    Icon(
+                      service.recordingSendFailed
+                          ? Icons.video_call
+                          : Icons.video_library,
+                      size: 16,
+                      color: service.recordingSendFailed
+                          ? Colors.orange
+                          : Colors.green,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        service.lastRecordingNote!,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: service.recordingSendFailed
+                              ? Colors.orange
+                              : Colors.green.shade700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (service.recordingSendFailed) ...[
+                  const SizedBox(height: 6),
+                  OutlinedButton.icon(
+                    onPressed: service.resendLastRecording,
+                    icon: const Icon(Icons.refresh, size: 16),
+                    label: const Text('Retry video send'),
+                  ),
+                ],
               ],
             ],
           ],

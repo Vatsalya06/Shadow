@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:camera/camera.dart';
@@ -23,6 +24,16 @@ class RecordingService extends ChangeNotifier {
   String? _error;
   CameraLensDirection _preferredLens = CameraLensDirection.front;
 
+  // Auto-segmentation: every [segmentDuration] the live recording is
+  // finalized (saved) and a fresh segment starts automatically, so long
+  // recordings never get lost as one monolithic file.
+  static const Duration defaultSegmentDuration = Duration(minutes: 10);
+  Duration segmentDuration = defaultSegmentDuration;
+  Timer? _segmentTimer;
+  int _segmentNumber = 1;
+  DateTime? _segmentStartedAt;
+  Future<void> Function(String savedPath)? onSegmentSaved;
+
   RecordingMedium get medium => _medium;
   String? get recordingPath => _recordingPath;
   CameraController? get videoController => _videoController;
@@ -30,6 +41,8 @@ class RecordingService extends ChangeNotifier {
   bool get isStarting => _starting;
   String? get lastError => _error;
   CameraLensDirection get preferredLens => _preferredLens;
+  int get segmentNumber => _segmentNumber;
+  DateTime? get segmentStartedAt => _segmentStartedAt;
 
   Future<CameraLensDirection> flipCamera() async {
     _preferredLens = _preferredLens == CameraLensDirection.front
@@ -63,6 +76,27 @@ class RecordingService extends ChangeNotifier {
   String _joinPath(String dir, String file) =>
       '$dir${Platform.pathSeparator}$file';
 
+  /// Test seam: emulates an audio session without a camera/microphone so the
+  /// auto-segmentation logic is unit testable on the host.
+  @visibleForTesting
+  bool debugSessionOverride = false;
+
+  /// Test seam: shortens [segmentDuration] so rollover fires without waiting.
+  @visibleForTesting
+  Duration? testSegmentDuration;
+
+  /// Test seam: tears down a (possibly fake) session for the next test.
+  @visibleForTesting
+  Future<void> resetSessionForTest() async {
+    _segmentTimer?.cancel();
+    _segmentTimer = null;
+    _segmentStartedAt = null;
+    _segmentNumber = 1;
+    _medium = RecordingMedium.none;
+    _recordingPath = null;
+    _starting = false;
+  }
+
   Future<bool> startRecording() async {
     if (isRecording || _starting) return false;
 
@@ -71,6 +105,14 @@ class RecordingService extends ChangeNotifier {
     notifyListeners();
 
     try {
+      if (debugSessionOverride) {
+        _medium = RecordingMedium.audio;
+        _recordingPath = await _newRecordingPath('m4a');
+        _segmentStartedAt = DateTime.now();
+        _armSegmentTimer();
+        return true;
+      }
+
       final granted = await _requestPermissions();
       if (!granted) {
         _error = 'Camera and microphone permissions are required.';
@@ -85,11 +127,46 @@ class RecordingService extends ChangeNotifier {
           return false;
         }
       }
+      _segmentStartedAt = DateTime.now();
+      _armSegmentTimer();
       return true;
     } finally {
       _starting = false;
       notifyListeners();
     }
+  }
+
+  void _armSegmentTimer() {
+    _segmentTimer?.cancel();
+    _segmentTimer =
+        Timer(testSegmentDuration ?? segmentDuration, () {
+      try {
+        _rolloverSegment();
+      } catch (_) {}
+    });
+  }
+
+  /// Saves the current segment, notifies [onSegmentSaved], then (if SOS is
+  /// still active) immediately starts the next segment. Called by the
+  /// segment timer so long SOS sessions rotate into 5-10 min files.
+  Future<void> _rolloverSegment() async {
+    if (!isRecording || _starting) return;
+
+    final savedPath = await stopRecording();
+    _segmentTimer?.cancel();
+    if (savedPath != null && savedPath.isNotEmpty) {
+      final callback = onSegmentSaved;
+      if (callback != null) {
+        try {
+          await callback(savedPath);
+        } catch (_) {}
+      }
+    }
+
+    if (SosService.instance.phase != SosPhase.activated) return;
+    _segmentNumber++;
+    await startRecording();
+    notifyListeners();
   }
 
   Future<bool> _tryStartVideo() async {
@@ -147,6 +224,21 @@ class RecordingService extends ChangeNotifier {
 
   Future<String?> stopRecording() async {
     if (!isRecording) return null;
+
+    if (debugSessionOverride && _medium == RecordingMedium.audio) {
+      _segmentTimer?.cancel();
+      _segmentTimer = null;
+      _segmentStartedAt = null;
+      final path = _recordingPath;
+      _medium = RecordingMedium.none;
+      _recordingPath = null;
+      notifyListeners();
+      return path;
+    }
+
+    _segmentTimer?.cancel();
+    _segmentTimer = null;
+    _segmentStartedAt = null;
 
     String? resultPath = _recordingPath;
     switch (_medium) {
@@ -208,6 +300,9 @@ class RecordingService extends ChangeNotifier {
 
   Future<void> cancelRecording() async {
     if (!isRecording) return;
+    _segmentTimer?.cancel();
+    _segmentTimer = null;
+    _segmentStartedAt = null;
     final path = _recordingPath;
     await _disposeVideoController();
     try {

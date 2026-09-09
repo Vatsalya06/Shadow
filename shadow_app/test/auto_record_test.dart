@@ -26,6 +26,11 @@ void main() {
       const MethodChannel('com.llfbandit.record/messages'),
       (call) async => null,
     );
+    TestWidgetsFlutterBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'),
+      (call) async => '${Directory.systemTemp.path}/naig/shadower',
+    );
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     DatabaseHelper.databasePathOverride =
@@ -33,6 +38,10 @@ void main() {
   });
 
   tearDown(() async {
+    await RecordingService.instance.resetSessionForTest();
+    RecordingService.instance.debugSessionOverride = false;
+    RecordingService.instance.testSegmentDuration = null;
+    RecordingService.instance.onSegmentSaved = null;
     await DatabaseHelper.instance.deleteDatabase();
     SosService.instance.reset();
     SosService.instance.onActivateAutoRecord = null;
@@ -115,4 +124,76 @@ void main() {
       expect(service.preferredLens.name, 'front');
     });
   });
+
+  group('Auto-segmentation rollover', () {
+    test('saves the segment, notifies, and restarts a fresh one while SOS '
+        'is active', () async {
+      final service = RecordingService.instance;
+      service.debugSessionOverride = true;
+      service.testSegmentDuration = const Duration(milliseconds: 50);
+      final savedPaths = <String>[];
+      service.onSegmentSaved = (path) async => savedPaths.add(path);
+
+      SosService.instance.locationProvider = () async => null;
+      SosService.instance.onActivateAutoRecord = service.startRecording;
+      await SosService.instance.activateSOS();
+      expect(service.isRecording, isTrue);
+      expect(service.segmentNumber, 1);
+
+      await _until(() => service.segmentNumber >= 2);
+
+      expect(savedPaths.length, 1);
+      expect(savedPaths.single, contains('sos_recording'));
+      expect(service.isRecording, isTrue,
+          reason: 'the next segment starts automatically');
+
+      await _until(() => service.segmentNumber >= 3);
+      expect(savedPaths.length, 2);
+    });
+
+    test('rollover during idle SOS stops and does not restart', () async {
+      final service = RecordingService.instance;
+      service.debugSessionOverride = true;
+      service.testSegmentDuration = const Duration(milliseconds: 50);
+      final savedPaths = <String>[];
+      service.onSegmentSaved = (path) async => savedPaths.add(path);
+
+      await service.startRecording();
+      await Future<void>.delayed(const Duration(milliseconds: 130));
+
+      expect(savedPaths.length, 1);
+      expect(service.segmentNumber, 1,
+          reason: 'no auto-restart outside an active SOS');
+      expect(service.isRecording, isFalse);
+    });
+
+    test('stopRecording cancels the segment timer', () async {
+      final service = RecordingService.instance;
+      service.debugSessionOverride = true;
+      service.testSegmentDuration = const Duration(milliseconds: 50);
+      final savedPaths = <String>[];
+      service.onSegmentSaved = (path) async => savedPaths.add(path);
+
+      await service.startRecording();
+      await service.stopRecording();
+
+      await Future<void>.delayed(const Duration(milliseconds: 130));
+      expect(savedPaths, isEmpty);
+      expect(service.isRecording, isFalse);
+      expect(service.segmentNumber, 1);
+    });
+  });
+}
+
+/// Polls until [condition] holds or [timeout] elapses; tolerates real-timer
+/// jitter so rollover assertions don't depend on exact 50ms boundaries.
+Future<void> _until(
+  bool Function() condition, {
+  Duration timeout = const Duration(seconds: 2),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!condition()) {
+    if (DateTime.now().isAfter(deadline)) break;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
 }

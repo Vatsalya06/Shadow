@@ -28,10 +28,20 @@ Future<void> main() async {
   };
   // AnomalyService constructor already bridges engine -> notifications/SOS.
   AnomalyService.instance;
+  // A saved SOS recording segment -> guardian delivery (MMS). Only fired for
+  // active SOS sessions, never for casual manual recordings.
+  Future<void> deliverToGuardians(String path) async {
+    if (SosService.instance.phase != SosPhase.activated) return;
+    await GuardianAlertService.instance.sendRecordingToGuardians(path);
+  }
+
   SosService.instance
     ..onActivateAutoRecord = RecordingService.instance.startRecording
     ..onCompleteStopRecord = () async {
-      await RecordingService.instance.stopRecording();
+      final path = await RecordingService.instance.stopRecording();
+      if (path != null && path.isNotEmpty) {
+        await deliverToGuardians(path);
+      }
     }
     ..onCancelDiscardRecord = RecordingService.instance.cancelRecording
     ..onSosActivated = ({required message, latitude, longitude}) =>
@@ -40,6 +50,7 @@ Future<void> main() async {
           latitude: latitude,
           longitude: longitude,
         );
+  RecordingService.instance.onSegmentSaved = deliverToGuardians;
   await FakeCallScheduler.instance.initialize();
   try {
     await NotificationService.instance.ensurePermission();

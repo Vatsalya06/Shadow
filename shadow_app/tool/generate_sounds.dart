@@ -4,7 +4,8 @@
 ///   dart run tool/generate_sounds.dart
 ///
 /// Writes:
-///   assets/sounds/ringtone.wav  — repeating phone-ring cadence (loops)
+///   assets/sounds/ringtone.wav  — two-tone police siren, Indian hi-lo cadence
+///                                 (loops)
 ///   assets/sounds/siren.wav     — rising/falling two-sweep police siren (loops)
 library;
 
@@ -18,41 +19,6 @@ import '../lib/features/sos/voiceprint/dsp/wave.dart';
 const int sampleRate = 16000;
 
 const String outDir = 'assets/sounds';
-
-/// A single short tone with soft attack/release (no clicks).
-List<double> _tone(
-  double freq, {
-  required int millis,
-  double amp = 0.5,
-  double attackMs = 12,
-  double releaseMs = 60,
-}) {
-  final n = sampleRate * millis ~/ 1000;
-  final out = List<double>.filled(n, 0);
-  final attack = sampleRate * attackMs ~/ 1000;
-  final release = sampleRate * releaseMs ~/ 1000;
-  for (var i = 0; i < n; i++) {
-    final t = i / sampleRate;
-    final phase = 2 * math.pi * freq * t;
-    var env = 1.0;
-    if (i < attack) env = i / attack;
-    if (i > n - release) env = ((n - i) / release).clamp(0.0, 1.0);
-    out[i] = math.sin(phase) * amp * env;
-  }
-  return out;
-}
-
-/// Two simultaneous tones (like a classic handset ring: 440+480 Hz).
-List<double> _dualTone(
-  double f1,
-  double f2, {
-  required int millis,
-  double amp = 0.4,
-}) {
-  final a = _tone(f1, millis: millis, amp: amp);
-  final b = _tone(f2, millis: millis, amp: amp);
-  return [for (var i = 0; i < a.length; i++) a[i] + b[i]];
-}
 
 List<double> _silence(int millis) =>
     List<double>.filled(sampleRate * millis ~/ 1000, 0);
@@ -85,19 +51,59 @@ List<double> _sweep({
   return out;
 }
 
+/// A motor-horn style tone: high fundamental plus odd/even harmonics for a
+/// gritty "horn" timbre, fast attack, subtle 6 Hz warble, no clicks.
+List<double> _horn(
+  double freq, {
+  required int millis,
+  double amp = 0.5,
+}) {
+  final n = sampleRate * millis ~/ 1000;
+  final out = List<double>.filled(n, 0);
+  const attack = 12;
+  const release = 10;
+  for (var i = 0; i < n; i++) {
+    final t = i / sampleRate;
+    final phase = 2 * math.pi * freq * t;
+    var v = 0.0;
+    v += math.sin(phase);
+    v += 0.42 * math.sin(2 * phase + 0.3);
+    v += 0.20 * math.sin(3 * phase + 0.9);
+    v += 0.09 * math.sin(4 * phase + 1.4);
+    // Slow tremolo makes the horn breathe like a real electro-pneumatic unit.
+    v *= 1 + 0.12 * math.sin(2 * math.pi * 6 * t);
+    var env = 1.0;
+    if (i < attack) env = i / attack;
+    if (i > n - release) env = ((n - i) / release).clamp(0.0, 1.0);
+    out[i] = v * amp * env;
+  }
+  return out;
+}
+
+/// The classic Indian police two-tone siren: alternating HIGH/LOW horn blasts
+/// (like emergency vehicles use) — "ee-oo ee-oo" — that loops cleanly.
+List<double> _twoToneSiren({
+  int highHz = 1060,
+  int lowHz = 700,
+  int blastMs = 550,
+  int gapMs = 180,
+  int cycles = 4,
+}) {
+  final out = <double>[];
+  for (var i = 0; i < cycles; i++) {
+    out.addAll(_horn(highHz.toDouble(), millis: blastMs, amp: 0.5));
+    out.addAll(_silence(gapMs));
+    out.addAll(_horn(lowHz.toDouble(), millis: blastMs, amp: 0.5));
+    out.addAll(_silence(gapMs));
+  }
+  return out;
+}
+
 void main() {
   Directory(outDir).createSync(recursive: true);
 
-  // ---- Ringtone: three classic ring cycles ----
-  // One cadence = 4 dual-tone bursts (0.6s) + 0.4s gaps + 1.6s pause.
-  final rings = <double>[];
-  for (var cycle = 0; cycle < 3; cycle++) {
-    for (var burst = 0; burst < 4; burst++) {
-      rings.addAll(_dualTone(440, 480, millis: 600));
-      if (burst < 3) rings.addAll(_silence(400));
-    }
-    rings.addAll(_silence(1600));
-  }
+  // ---- Ringtone: two-tone Indian police siren (hi-lo, loops) ----
+  final rings = _twoToneSiren();
   File('$outDir/ringtone.wav')
       .writeAsBytesSync(encodeWav(rings, sampleRate: sampleRate));
   stdout.writeln(

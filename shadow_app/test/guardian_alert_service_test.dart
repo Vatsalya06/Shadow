@@ -12,12 +12,20 @@ import 'package:shadow_safety/features/sos/sos_service.dart';
 class _RecordingGateway implements GuardianAlertGateway {
   final List<(String phone, String message)> sms = [];
   final List<String> dials = [];
+  final List<(String phone, String path)> videos = [];
   bool smsResult = true;
+  bool videoResult = true;
 
   @override
   Future<bool> sendSms(String phone, String message) async {
     sms.add((phone, message));
     return smsResult;
+  }
+
+  @override
+  Future<bool> sendRecording(String phone, String path) async {
+    videos.add((phone, path));
+    return videoResult;
   }
 
   @override
@@ -158,6 +166,54 @@ void main() {
 
       expect(GuardianAlertService.instance.recipients.single.sent, isFalse);
       expect(GuardianAlertService.instance.anyFailed, isTrue);
+    });
+  });
+
+  group('recording send', () {
+    test('sends the recording to every guardian without auto-dialing', () async {
+      final db = DatabaseHelper.instance;
+      await db.insertUser(User(name: 'Papa', phone: '+91 98765 43210'));
+      await db.insertUser(User(name: 'Ma', phone: '1234567890'));
+
+      await GuardianAlertService.instance.sendRecordingToGuardians(
+        '/data/user/0/com.shadow.shadow_safety/app_flutter/sos_video.mp4',
+      );
+
+      expect(gateway.dials, isEmpty);
+      expect(gateway.videos.map((v) => v.$1).toSet(), {
+        '1234567890',
+        '+919876543210',
+      });
+      for (final (_, path) in gateway.videos) {
+        expect(path, contains('sos_video.mp4'));
+      }
+      expect(GuardianAlertService.instance.recordingSendFailed, isFalse);
+    });
+
+    test('a failed MMS is surfaced via the note and retry state', () async {
+      await DatabaseHelper.instance.insertUser(
+        User(name: 'Ma', phone: '9876543210'),
+      );
+      gateway.videoResult = false;
+
+      await GuardianAlertService.instance.sendRecordingToGuardians('/tmp/a.mp4');
+
+      expect(GuardianAlertService.instance.recordingSendFailed, isTrue);
+      expect(
+        GuardianAlertService.instance.lastRecordingNote,
+        contains('could not be sent'),
+      );
+
+      gateway.videoResult = true;
+      await GuardianAlertService.instance.resendLastRecording();
+      expect(GuardianAlertService.instance.recordingSendFailed, isFalse);
+      expect(gateway.videos.map((v) => v.$2), ['/tmp/a.mp4', '/tmp/a.mp4']);
+    });
+
+    test('does nothing without guardians, keeping lastRecordingNote null', () async {
+      await GuardianAlertService.instance.sendRecordingToGuardians('/tmp/a.mp4');
+      expect(gateway.videos, isEmpty);
+      expect(GuardianAlertService.instance.lastRecordingNote, isNull);
     });
   });
 
