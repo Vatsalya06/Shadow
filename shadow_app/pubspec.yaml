@@ -1,5 +1,5 @@
 name: shadow_safety
-description: "A new Flutter project."
+description: "Shadow safety app: real-time SOS, voiceprint-triggered alerts, guardian delivery, and a crime-risk map with safe-route routing."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -45,6 +45,12 @@ dependencies:
   audioplayers: ^6.8.1
   timezone: ^0.10.1
   flutter_timezone: ^5.1.0
+  flutter_riverpod: ^3.4.3
+  go_router: ^17.5.0
+  shared_preferences: ^2.5.5
+  flutter_map: ^8.3.2
+  latlong2: ^0.10.1
+  http: ^1.6.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -71,6 +77,12 @@ flutter:
 
   assets:
     - assets/sounds/
+    - assets/risk_interpolator.json
+    - assets/risk_grid.json
+    - assets/historical_risk_grid.json
+    - assets/labels.json
+    - assets/feature_names.json
+    - assets/shadow_risk_model.tflite
 
   # To add assets to your application, add an assets section, like this:
   # assets:
