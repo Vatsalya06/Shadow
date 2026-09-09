@@ -4,9 +4,11 @@ import 'features/fake_call/fake_call_scheduler.dart';
 import 'features/fake_call/fake_call_screen.dart';
 import 'features/guardians/guardian_screen.dart';
 import 'features/safety/anomaly/anomaly_service.dart';
+import 'features/safety/monitor_service.dart';
 import 'features/safety/safety_checkin.dart';
 import 'features/safety/notification_service.dart';
 import 'features/sos/guardian_alert_service.dart';
+import 'features/sos/low_battery_alert.dart';
 import 'features/sos/recording_service.dart';
 import 'features/sos/sos_screen.dart';
 import 'features/sos/sos_service.dart';
@@ -51,6 +53,10 @@ Future<void> main() async {
           longitude: longitude,
         );
   RecordingService.instance.onSegmentSaved = deliverToGuardians;
+  // Background duties: outbox flush while the process is alive + on resume.
+  MonitorService.instance.start();
+  await GuardianAlertService.instance.refreshPendingCount();
+  await LowBatteryAlert.instance.refreshDestinationCache();
   await FakeCallScheduler.instance.initialize();
   try {
     await NotificationService.instance.ensurePermission();

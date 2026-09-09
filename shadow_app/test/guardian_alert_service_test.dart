@@ -5,6 +5,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:shadow_safety/data/database/database_helper.dart';
+import 'package:shadow_safety/data/models/alert_outbox_item.dart';
 import 'package:shadow_safety/data/models/user.dart';
 import 'package:shadow_safety/features/sos/guardian_alert_service.dart';
 import 'package:shadow_safety/features/sos/sos_service.dart';
@@ -190,19 +191,21 @@ void main() {
       expect(GuardianAlertService.instance.recordingSendFailed, isFalse);
     });
 
-    test('a failed MMS is surfaced via the note and retry state', () async {
+    test('a failed MMS is queued and surfaced for auto-resend', () async {
       await DatabaseHelper.instance.insertUser(
         User(name: 'Ma', phone: '9876543210'),
       );
       gateway.videoResult = false;
 
-      await GuardianAlertService.instance.sendRecordingToGuardians('/tmp/a.mp4');
+      await GuardianAlertService.instance
+          .sendRecordingToGuardians('/tmp/a.mp4');
 
       expect(GuardianAlertService.instance.recordingSendFailed, isTrue);
       expect(
         GuardianAlertService.instance.lastRecordingNote,
-        contains('could not be sent'),
+        contains('queued'),
       );
+      expect(GuardianAlertService.instance.pendingOutboxCount, 1);
 
       gateway.videoResult = true;
       await GuardianAlertService.instance.resendLastRecording();
@@ -214,6 +217,103 @@ void main() {
       await GuardianAlertService.instance.sendRecordingToGuardians('/tmp/a.mp4');
       expect(gateway.videos, isEmpty);
       expect(GuardianAlertService.instance.lastRecordingNote, isNull);
+    });
+  });
+
+  group('offline outbox', () {
+    test('failed SMS alerts are queued for auto-resend', () async {
+      final db = DatabaseHelper.instance;
+      await db.insertUser(User(name: 'Papa', phone: '+91 98765 43210'));
+      await db.insertUser(User(name: 'Ma', phone: '1234567890'));
+      gateway.smsResult = false;
+
+      await GuardianAlertService.instance.alert(
+        message: 'help',
+        latitude: null,
+        longitude: null,
+      );
+
+      expect(GuardianAlertService.instance.pendingOutboxCount, 2);
+      expect(await db.getPendingOutboxCount(), 2);
+      final items = await db.getUndeliveredOutboxItems();
+      expect(items.map((i) => i.phone).toSet(), {
+        '1234567890',
+        '+919876543210',
+      });
+      for (final item in items) {
+        expect(item.kind, 'sms');
+        expect(item.payload, contains('help'));
+      }
+    });
+
+    test('flushOutbox retries and marks delivered once signal returns',
+        () async {
+      final db = DatabaseHelper.instance;
+      await db.insertUser(User(name: 'Ma', phone: '9876543210'));
+      gateway.smsResult = false;
+
+      await GuardianAlertService.instance.alert(
+        message: 'come home',
+        latitude: 28.6,
+        longitude: 77.2,
+      );
+      expect(await db.getPendingOutboxCount(), 1);
+
+      // Still offline: stays queued, attempt count grows.
+      final remain = await GuardianAlertService.instance.flushOutbox();
+      expect(remain, 1);
+      expect(await db.getPendingOutboxCount(), 1);
+      expect(
+        (await db.getUndeliveredOutboxItems()).single.attempts,
+        1,
+      );
+
+      // Signal returns: next flush delivers.
+      gateway.smsResult = true;
+      final remainAfter = await GuardianAlertService.instance.flushOutbox();
+      expect(remainAfter, 0);
+      expect(await db.getPendingOutboxCount(), 0);
+      expect(
+        await db.getUndeliveredOutboxItems(),
+        isEmpty,
+      );
+      final sent = gateway.sms.where((s) => s.$1 == '9876543210');
+      expect(sent.length, 3,
+          reason: 'original + failed-flush retry + successful automatic retry');
+    });
+
+    test('flushOutbox is re-entrancy safe', () async {
+      await DatabaseHelper.instance
+          .insertUser(User(name: 'Ma', phone: '9876543210'));
+      gateway.smsResult = false;
+      await GuardianAlertService.instance.alert(
+        message: 'help',
+        latitude: null,
+        longitude: null,
+      );
+
+      final results = await Future.wait([
+        GuardianAlertService.instance.flushOutbox(),
+        GuardianAlertService.instance.flushOutbox(),
+      ]);
+      expect(results[0], results[1]);
+      expect(await DatabaseHelper.instance.getPendingOutboxCount(), 1);
+    });
+
+    test('refreshPendingCount restores the queued count from DB', () async {
+      GuardianAlertService.instance.resetForTest();
+      await DatabaseHelper.instance.insertOutboxItem(
+        (AlertOutboxItem(
+          kind: 'sms',
+          phone: '9876543210',
+          payload: 'SOS — I need help!',
+          recipientName: 'Ma',
+          createdAt: DateTime.now(),
+        )),
+      );
+
+      await GuardianAlertService.instance.refreshPendingCount();
+      expect(GuardianAlertService.instance.pendingOutboxCount, 1);
     });
   });
 

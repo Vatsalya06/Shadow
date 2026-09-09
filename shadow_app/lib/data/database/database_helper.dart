@@ -11,13 +11,14 @@ import '../models/cached_risk_data.dart';
 import '../models/voice_print.dart';
 import '../../features/fake_call/fake_call_schedule.dart';
 import '../models/emergency_contact.dart';
+import '../models/alert_outbox_item.dart';
 
 class DatabaseHelper {
   DatabaseHelper._privateConstructor();
   static final DatabaseHelper instance = DatabaseHelper._privateConstructor();
 
   static const String dbName = 'shadow_safety.db';
-  static const int dbVersion = 4;
+  static const int dbVersion = 5;
 
   static const String tableUsers = 'users';
   static const String tableSosLogs = 'sos_logs';
@@ -27,6 +28,7 @@ class DatabaseHelper {
   static const String tableFakeCallSchedules = 'fake_call_schedules';
   static const String tableEmergencyContacts = 'emergency_contacts';
   static const String tableSettings = 'settings';
+  static const String tableAlertOutbox = 'alert_outbox';
 
   Database? _database;
 
@@ -97,7 +99,24 @@ class DatabaseHelper {
       ''');
       await seedEmergencyContacts(db);
     }
+    if (oldVersion < 5) {
+      await db.execute(_createAlertOutbox);
+    }
   }
+
+  static const String _createAlertOutbox = '''
+    CREATE TABLE IF NOT EXISTS $tableAlertOutbox (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      recipient_name TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      delivered INTEGER NOT NULL DEFAULT 0,
+      last_attempt_at TEXT,
+      created_at TEXT NOT NULL
+    )
+  ''';
 
   /// Compulsory India-wide emergency numbers. Non-deletable.
   static const List<Map<String, Object>> _emergencySeed = [
@@ -204,6 +223,8 @@ class DatabaseHelper {
         value TEXT
       )
     ''');
+
+    await db.execute(_createAlertOutbox);
 
     await seedEmergencyContacts(db);
   }
@@ -514,5 +535,68 @@ class DatabaseHelper {
       {'key': key, 'value': value},
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+  }
+
+  // ==============================
+  // ALERT OUTBOX (offline guardian delivery queue)
+  // ==============================
+  Future<int> insertOutboxItem(AlertOutboxItem item) async {
+    final db = await database;
+    return db.insert(tableAlertOutbox, item.toMap()..remove('id'));
+  }
+
+  Future<List<AlertOutboxItem>> getUndeliveredOutboxItems() async {
+    final db = await database;
+    final rows = await db.query(
+      tableAlertOutbox,
+      where: 'delivered = 0',
+      orderBy: 'created_at ASC, id ASC',
+    );
+    return rows.map((m) => AlertOutboxItem.fromMap(m)).toList();
+  }
+
+  Future<int> getPendingOutboxCount() async {
+    final db = await database;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS c FROM $tableAlertOutbox WHERE delivered = 0',
+    );
+    final count = rows.first['c'];
+    return count is int ? count : int.parse('$count');
+  }
+
+  Future<void> markOutboxDelivered(int id) async {
+    final db = await database;
+    await db.update(
+      tableAlertOutbox,
+      {'delivered': 1, 'last_attempt_at': DateTime.now().toIso8601String()},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<void> bumpOutboxAttempt(int id) async {
+    final db = await database;
+    final rows = await db.query(
+      tableAlertOutbox,
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (rows.isEmpty) return;
+    final item = AlertOutboxItem.fromMap(rows.first);
+    await db.update(
+      tableAlertOutbox,
+      {
+        'attempts': item.attempts + 1,
+        'last_attempt_at': DateTime.now().toIso8601String(),
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<int> deleteOutboxItem(int id) async {
+    final db = await database;
+    return db.delete(tableAlertOutbox, where: 'id = ?', whereArgs: [id]);
   }
 }

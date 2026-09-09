@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../../data/database/database_helper.dart';
 import '../../data/models/activity_log.dart';
@@ -61,6 +62,14 @@ class SafetyService extends ChangeNotifier {
 
     try {
       await NotificationService.instance.ensurePermission();
+    } catch (_) {}
+    // Background monitoring needs "all the time" location; ask when the
+    // feature that uses it turns on, not at cold start.
+    try {
+      final loc = await Permission.location.request();
+      if (loc.isGranted) {
+        await Permission.locationAlways.request();
+      }
     } catch (_) {}
     _travelingMode = true;
     _startedAt = DateTime.now();

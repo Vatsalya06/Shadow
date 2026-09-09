@@ -5,6 +5,8 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.BatteryManager
+import android.os.Bundle
 import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -16,6 +18,7 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     private companion object {
         const val CHANNEL = "shadow/guardian_alert"
+        const val DEVICE_CHANNEL = "shadow/device"
         const val REQ_SMS = 4001
         const val REQ_CALL = 4002
     }
@@ -27,6 +30,14 @@ class MainActivity : FlutterActivity() {
 
     private var pendingDialPhone: String? = null
     private var pendingDialResult: MethodChannel.Result? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Keep the process + Dart monitoring alive while other apps are used.
+        try {
+            ShadowMonitorService.start(this)
+        } catch (_: Exception) {}
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -50,6 +61,24 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            DEVICE_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getBatteryLevel" -> {
+                    val capacity =
+                        try {
+                            getSystemService(BatteryManager::class.java)
+                                .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                        } catch (_: Exception) {
+                            -1
+                        }
+                    result.success(capacity)
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     private fun requestSmsAndSend(phone: String, message: String, result: MethodChannel.Result) {

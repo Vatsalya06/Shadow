@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../data/models/sos_log.dart';
 import 'guardian_alert_service.dart';
+import 'low_battery_alert.dart';
 import 'recording_service.dart';
 import 'sos_service.dart';
 
@@ -72,6 +73,8 @@ class _SosScreenState extends State<SosScreen> {
                 onActivate: _activateSos,
               ),
             const SizedBox(height: 24),
+            const _DestinationCard(),
+            const SizedBox(height: 8),
             if (phase == SosPhase.activated) ...[
               OutlinedButton.icon(
                 onPressed: _cancelSos,
@@ -513,6 +516,7 @@ class _GuardianAlertCardState extends State<_GuardianAlertCard> {
       latitude: log?.latitude,
       longitude: log?.longitude,
     );
+    await GuardianAlertService.instance.flushOutbox();
   }
 
   @override
@@ -591,6 +595,29 @@ class _GuardianAlertCardState extends State<_GuardianAlertCard> {
                 ),
               ],
               const SizedBox(height: 8),
+              if (service.pendingOutboxCount > 0) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.hourglass_top,
+                      size: 16,
+                      color: Colors.orange,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        '${service.pendingOutboxCount} message(s) queued — '
+                        'auto-sent when signal returns',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.orange,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
               if (service.recordingSending)
                 const Row(
                   children: [
@@ -644,6 +671,164 @@ class _GuardianAlertCardState extends State<_GuardianAlertCard> {
                 ],
               ],
             ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// ETA destination pin + low-battery status card. The pin feeds the
+/// "estimated time to reach" line in the low-battery guardian message.
+class _DestinationCard extends StatefulWidget {
+  const _DestinationCard();
+
+  @override
+  State<_DestinationCard> createState() => _DestinationCardState();
+}
+
+class _DestinationCardState extends State<_DestinationCard> {
+  final _labelController = TextEditingController();
+  final _latController = TextEditingController();
+  final _lngController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    LowBatteryAlert.instance.addListener(_onChange);
+    _syncControllers();
+  }
+
+  @override
+  void dispose() {
+    LowBatteryAlert.instance.removeListener(_onChange);
+    _labelController.dispose();
+    _latController.dispose();
+    _lngController.dispose();
+    super.dispose();
+  }
+
+  void _onChange() {
+    if (mounted) setState(() {});
+  }
+
+  void _syncControllers() {
+    final pin = LowBatteryAlert.instance.cachedDestination;
+    _labelController.text = pin?.label ?? '';
+    _latController.text = pin?.latitude.toString() ?? '';
+    _lngController.text = pin?.longitude.toString() ?? '';
+  }
+
+  Future<void> _openEditor() async {
+    final alert = LowBatteryAlert.instance;
+    // Prefill from the DB only when the cache is cold (first ever open).
+    if (alert.cachedDestination == null) {
+      await alert.refreshDestinationCache();
+      _syncControllers();
+    }
+    if (!mounted) return;
+
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Destination for ETA'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _labelController,
+              decoration: const InputDecoration(
+                labelText: 'Label (e.g. Home)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _latController,
+              decoration: const InputDecoration(
+                labelText: 'Latitude',
+                border: OutlineInputBorder(),
+              ),
+              keyboardType: TextInputType.number,
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _lngController,
+              decoration: const InputDecoration(
+                labelText: 'Longitude',
+                border: OutlineInputBorder(),
+              ),
+              keyboardType: TextInputType.number,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await alert.clearDestination();
+              _syncControllers();
+              if (context.mounted) Navigator.of(context).pop();
+            },
+            child: const Text('Clear'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final lat = double.tryParse(_latController.text.trim());
+              final lng = double.tryParse(_lngController.text.trim());
+              if (lat == null || lng == null) return;
+              alert.setDestination(
+                DestinationPin(
+                  latitude: lat,
+                  longitude: lng,
+                  label: _labelController.text.trim(),
+                ),
+              );
+              Navigator.of(context).pop();
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pin = LowBatteryAlert.instance.cachedDestination;
+    final etaLabel = (pin?.label == null || pin!.label!.isEmpty)
+        ? 'no destination set'
+        : pin.label!;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.pin_drop_outlined, size: 20),
+                SizedBox(width: 8),
+                Text(
+                  'Low-battery guardian alert',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Destination: $etaLabel (ETA is sent with the battery alert '
+              'when set)',
+              style: const TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: _openEditor,
+                icon: const Icon(Icons.edit_location_alt, size: 18),
+                label: Text(pin == null ? 'Set destination' : 'Edit destination'),
+              ),
+            ),
           ],
         ),
       ),

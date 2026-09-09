@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../data/database/database_helper.dart';
 import '../../data/models/activity_log.dart';
+import '../../data/models/alert_outbox_item.dart';
 
 /// One recipient line shown in the SOS "guardian alert" card.
 @immutable
@@ -71,7 +72,7 @@ class GuardianAlertService extends ChangeNotifier {
 
   static const String settingKeyAlert112 = 'alert_112';
 
-  static const String _smsFooter = 'Sent from the SHADOW safety app.';
+  static const String smsFooter = 'Sent from the SHADOW safety app.';
 
   GuardianAlertGateway gateway = AndroidGuardianAlertGateway();
 
@@ -82,6 +83,8 @@ class GuardianAlertService extends ChangeNotifier {
   bool _recordingSendFailed = false;
   String? _lastRecordingNote;
   String? _lastRecordingPath;
+  int _pendingOutbox = 0;
+  bool _flushingOutbox = false;
 
   List<GuardianAlertRecipient> get recipients => List.unmodifiable(_recipients);
   String? get lastError => _lastError;
@@ -90,6 +93,11 @@ class GuardianAlertService extends ChangeNotifier {
   bool get recordingSending => _recordingSending;
   bool get recordingSendFailed => _recordingSendFailed;
   String? get lastRecordingNote => _lastRecordingNote;
+
+  /// Guardian deliveries currently waiting in the offline outbox. While > 0
+  /// the guardian card shows "queued — auto-sent when signal returns".
+  int get pendingOutboxCount => _pendingOutbox;
+  bool get flushingOutbox => _flushingOutbox;
 
   /// Whether to also SMS the 112 number on SOS (off by default).
   Future<bool> get alsoText112 async {
@@ -111,8 +119,25 @@ class GuardianAlertService extends ChangeNotifier {
         ..write('\n\nMy location: $latitude, $longitude')
         ..write('\nhttps://maps.google.com/?q=$latitude,$longitude');
     }
-    buffer.write('\n\n$_smsFooter');
+    buffer.write('\n\n$smsFooter');
     return buffer.toString();
+  }
+
+  /// Sends a guard text (e.g. low-battery status or ETA) to every guardian,
+  /// queueing any failure for automatic retry. No auto-dial — this is an
+  /// informational message, not an SOS.
+  Future<void> sendMessageToGuardians(String body) async {
+    final targets = await _loadTargets();
+    if (targets.isEmpty) return;
+
+    for (final target in targets) {
+      final sent = await gateway.sendSms(target.phone, body);
+      if (!sent) {
+        await _enqueue(kind: 'sms', name: target.name, phone: target.phone,
+            payload: body);
+      }
+    }
+    notifyListeners();
   }
 
   static String normalizePhone(String input) {
@@ -149,6 +174,10 @@ class GuardianAlertService extends ChangeNotifier {
     final results = <GuardianAlertRecipient>[];
     for (final target in targets) {
       final sent = await gateway.sendSms(target.phone, body);
+      if (!sent) {
+        await _enqueue(kind: 'sms', name: target.name, phone: target.phone,
+            payload: body);
+      }
       results.add(
         GuardianAlertRecipient(
           name: target.name,
@@ -205,11 +234,15 @@ class GuardianAlertService extends ChangeNotifier {
     var anyOk = true;
     for (final target in targets) {
       final ok = await gateway.sendRecording(target.phone, path);
+      if (!ok) {
+        await _enqueue(kind: 'video', name: target.name, phone: target.phone,
+            payload: path);
+      }
       anyOk = ok && anyOk;
       await DatabaseHelper.instance.insertActivityLog(
         ActivityLog(
           type: 'sos',
-          detail: 'Recording ${ok ? 'sent' : 'failed to send'} to '
+          detail: 'Recording ${ok ? 'sent' : 'queued for auto-resend'} to '
               '${target.name} (${target.phone})',
         ),
       );
@@ -219,8 +252,7 @@ class GuardianAlertService extends ChangeNotifier {
     _recordingSendFailed = !anyOk;
     _lastRecordingNote = anyOk
         ? 'Recording sent to ${targets.map((t) => t.name).join(', ')}.'
-        : 'Recording could not be sent (MMS unsupported or file too large). '
-            'Try the retry button.';
+        : 'Recording queued — will auto-send when signal returns.';
     notifyListeners();
   }
 
@@ -228,6 +260,76 @@ class GuardianAlertService extends ChangeNotifier {
     final path = _lastRecordingPath;
     if (path == null || path.isEmpty) return;
     await sendRecordingToGuardians(path);
+  }
+
+  /// Persists a failed guardian delivery (SMS body or recording path) so it
+  /// can be flushed automatically once signal/connection returns.
+  Future<void> _enqueue({
+    required String kind,
+    required String name,
+    required String phone,
+    required String payload,
+  }) async {
+    final db = DatabaseHelper.instance;
+    await db.insertOutboxItem(
+      AlertOutboxItem(
+        kind: kind,
+        phone: phone,
+        payload: payload,
+        recipientName: name,
+        createdAt: DateTime.now(),
+      ),
+    );
+    await db.insertActivityLog(
+      ActivityLog(
+        type: 'sos',
+        detail: 'Queued ${kind == 'video' ? 'recording' : 'SMS'} for '
+            '$name ($phone) — auto-resend when signal returns',
+      ),
+    );
+    _pendingOutbox++;
+    notifyListeners();
+  }
+
+  /// Refreshes the queued count from the DB (e.g. after the app restarts).
+  Future<void> refreshPendingCount() async {
+    _pendingOutbox = await DatabaseHelper.instance.getPendingOutboxCount();
+    notifyListeners();
+  }
+
+  /// Retries every undelivered outbox entry. Called periodically and on app
+  /// resume while the monitoring service keeps the process alive, so queued
+  /// guardian messages go out automatically once the device has signal.
+  Future<int> flushOutbox() async {
+    if (_flushingOutbox) return _pendingOutbox;
+    _flushingOutbox = true;
+    notifyListeners();
+    try {
+      final db = DatabaseHelper.instance;
+      final items = await db.getUndeliveredOutboxItems();
+      for (final item in items) {
+        final ok = item.kind == 'video'
+            ? await gateway.sendRecording(item.phone, item.payload)
+            : await gateway.sendSms(item.phone, item.payload);
+        if (ok) {
+          await db.markOutboxDelivered(item.id!);
+          await db.insertActivityLog(
+            ActivityLog(
+              type: 'sos',
+              detail: 'Queued ${item.kind == 'video' ? 'recording' : 'SMS'} '
+                  'delivered to ${item.recipientName} (${item.phone})',
+            ),
+          );
+        } else {
+          await db.bumpOutboxAttempt(item.id!);
+        }
+      }
+      _pendingOutbox = await db.getPendingOutboxCount();
+      return _pendingOutbox;
+    } finally {
+      _flushingOutbox = false;
+      notifyListeners();
+    }
   }
 
   @visibleForTesting
@@ -239,5 +341,7 @@ class GuardianAlertService extends ChangeNotifier {
     _recordingSendFailed = false;
     _lastRecordingNote = null;
     _lastRecordingPath = null;
+    _pendingOutbox = 0;
+    _flushingOutbox = false;
   }
 }
