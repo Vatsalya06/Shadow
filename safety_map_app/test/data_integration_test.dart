@@ -12,7 +12,17 @@ void main() {
     expect(data['method'], 'IDW');
 
     final cells = data['cells'] as List<dynamic>;
-    expect(cells, hasLength(29));
+    expect(cells.length, greaterThanOrEqualTo(29));
+    expect(cells.length, greaterThan(100));
+
+    final cities = cells
+        .map((c) => (c as Map<String, dynamic>)['city'] as String)
+        .toSet();
+    expect(
+      cities,
+      containsAll({'Bangalore', 'Mysuru', 'Mangaluru', 'Hubballi', 'Delhi',
+          'Mumbai', 'Kolkata'}),
+    );
 
     for (final cell in cells) {
       final c = cell as Map<String, dynamic>;

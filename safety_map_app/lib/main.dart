@@ -6,6 +6,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter/services.dart';
+import 'package:safety_map_app/heatmap_overlay.dart';
 
 void main() {
   runApp(const SafetyMapApp());
@@ -47,6 +48,7 @@ class _MapScreenState extends State<MapScreen> {
   LatLng _currentLocation = const LatLng(12.9300, 77.6850);
   double _currentSpeedKmh = 0.0;
   List<CircleMarker> _riskMarkers = [];
+  bool _isHeatmapVisible = true;
 
   @override
   void initState() {
@@ -460,6 +462,13 @@ class _MapScreenState extends State<MapScreen> {
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         actions: [
           IconButton(
+            icon: Icon(_isHeatmapVisible
+                ? Icons.blur_on
+                : Icons.blur_off),
+            tooltip: 'Toggle Risk Heatmap',
+            onPressed: () => setState(() => _isHeatmapVisible = !_isHeatmapVisible),
+          ),
+          IconButton(
             icon: Icon(_isDarkMode ? Icons.light_mode : Icons.dark_mode),
             tooltip: 'Toggle Night Mode',
             onPressed: () => setState(() => _isDarkMode = !_isDarkMode),
@@ -471,14 +480,16 @@ class _MapScreenState extends State<MapScreen> {
           FlutterMap(
             mapController: _mapController,
             options: const MapOptions(
-              initialCenter: LatLng(12.9320, 77.6880),
-              initialZoom: 14.0,
+              initialCenter: LatLng(15.30, 75.70),
+              initialZoom: 6.0,
             ),
             children: [
               TileLayer(
                 urlTemplate: tileUrl,
                 userAgentPackageName: 'com.example.safety_map_app',
               ),
+              if (_isHeatmapVisible)
+                const HeatmapOverlay(),
               CircleLayer(
                 circles: _safetyHeatmapZones,
               ),
@@ -500,6 +511,12 @@ class _MapScreenState extends State<MapScreen> {
           if (_isLoading)
             const Center(
               child: CircularProgressIndicator(),
+            ),
+          if (_isHeatmapVisible)
+            const Positioned(
+              left: 16,
+              bottom: 16,
+              child: HeatmapLegend(),
             ),
           Positioned(
             right: 16,
