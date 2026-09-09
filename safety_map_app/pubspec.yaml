@@ -28,3 +28,8 @@ flutter:
 
   assets:
     - assets/risk_interpolator.json
+    - assets/risk_grid.json
+    - assets/historical_risk_grid.json
+    - assets/labels.json
+    - assets/feature_names.json
+    - assets/shadow_risk_model.tflite

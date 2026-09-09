@@ -1,0 +1,26 @@
+{
+  "format_version": 1,
+  "generated": "2026-09-07",
+  "classes": [
+    "Critical",
+    "High",
+    "Low",
+    "Medium"
+  ],
+  "class_to_level": {
+    "0": "Critical",
+    "1": "High",
+    "2": "Low",
+    "3": "Medium"
+  },
+  "models": {
+    "tflite": "shadow_risk_model.tflite",
+    "tflite_converted": true,
+    "tflite_fidelity_max_abs_diff": 0.0003230789803717604,
+    "note": "TFLite model = champion LogisticRegression weights injected into a single softmax layer (scaler baked in), so outputs match the reported model.",
+    "risk_grid": "risk_grid.json",
+    "historical_risk_grid": "historical_risk_grid.json",
+    "sklearn": "best_model.joblib"
+  },
+  "mobile_usage": "Lookup risk_grid.json[grid_cell][by_time][hour].levels[day_of_week] for an instant offline risk level. For live inference use shadow_risk_model.tflite with the 37-dim feature vector described in feature_layout and pre-normalized with feature_scaler.joblib."
+}

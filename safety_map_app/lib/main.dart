@@ -59,23 +59,52 @@ class _MapScreenState extends State<MapScreen> {
     try {
       final String response = await rootBundle.loadString('assets/risk_interpolator.json');
       final Map<String, dynamic> data = json.decode(response);
-      final List<dynamic> grid = data['grid'] ?? [];
+      final List<dynamic> cells = data['cells'] ?? [];
 
       List<CircleMarker> loadedMarkers = [];
 
-      for (var point in grid) {
-        double lat = (point['lat'] as num).toDouble();
-        double lng = (point['lng'] as num).toDouble();
-        double score = (point['risk_score'] as num).toDouble();
+      for (var cell in cells) {
+        double lat = (cell['lat'] as num).toDouble();
+        double lng = (cell['lon'] as num).toDouble();
+        final List<dynamic> levels = cell['levels'] as List<dynamic>? ?? const [];
+        final List<dynamic> scores = cell['scores'] as List<dynamic>? ?? const [];
 
-        Color color = score > 0.7
-            ? Colors.red.withOpacity(0.5)
-            : (score > 0.4 ? Colors.orange.withOpacity(0.4) : Colors.green.withOpacity(0.3));
+        final Map<int, int> levelCounts = {};
+        for (final lvl in levels) {
+          final int l = (lvl as num).toInt();
+          if (l < 0) continue;
+          levelCounts[l] = (levelCounts[l] ?? 0) + 1;
+        }
+
+        int modalLevel = 4;
+        if (levelCounts.isNotEmpty) {
+          int modalCount = -1;
+          levelCounts.forEach((lvl, count) {
+            if (count > modalCount || (count == modalCount && lvl > modalLevel)) {
+              modalLevel = lvl;
+              modalCount = count;
+            }
+          });
+        }
+
+        double maxScore = 0.0;
+        for (final s in scores) {
+          final double v = (s as num).toDouble();
+          if (v > maxScore) maxScore = v;
+        }
+
+        Color color = switch (modalLevel) {
+          0 => Colors.green.withOpacity(0.4),
+          1 => Colors.orange.withOpacity(0.4),
+          2 => Colors.red.withOpacity(0.45),
+          3 => Colors.redAccent.withOpacity(0.6),
+          _ => Colors.grey.withOpacity(0.4),
+        };
 
         loadedMarkers.add(
           CircleMarker(
             point: LatLng(lat, lng),
-            radius: 12,
+            radius: 10.0 + (maxScore.clamp(0.0, 6.0) * 2.5),
             color: color,
             useRadiusInMeter: false,
           ),
