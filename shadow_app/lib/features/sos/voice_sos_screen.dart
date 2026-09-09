@@ -199,7 +199,7 @@ class _EnrolledCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Safe word: "${service.safeWord}" — say it aloud to '
+                    'Safe word: "${service.safeWord}" — say it TWICE to '
                     'trigger SOS while listening is on.',
                     style: const TextStyle(fontSize: 13),
                   ),
@@ -273,7 +273,7 @@ class _ListenCard extends StatelessWidget {
               title: const Text('Voice-activated SOS'),
               subtitle: Text(
                 service.listening
-                    ? 'Listening for "${service.safeWord}"…'
+                    ? 'Listening for "${service.safeWord}" — say it twice…'
                     : 'Only your enrolled voice can trigger it.',
               ),
               value: service.listening,
