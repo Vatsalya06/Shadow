@@ -256,6 +256,72 @@ class GuardianAlertService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Builds the SMS that carries the signed cloud link to an SOS segment.
+  static String buildCloudLinkMessage({
+    required String link,
+    required double? latitude,
+    required double? longitude,
+  }) {
+    final buffer = StringBuffer('SHADOW SOS recording — watch the video here:')
+      ..write('\n$link');
+    if (latitude != null && longitude != null) {
+      buffer
+        ..write('\n\nMy location: $latitude, $longitude')
+        ..write('\nhttps://maps.google.com/?q=$latitude,$longitude');
+    }
+    buffer.write('\n\n$smsFooter');
+    return buffer.toString();
+  }
+
+  /// Sends the cloud recording link to every guardian by SMS. Failed sends are
+  /// queued in the offline outbox and retried automatically. 112 is included
+  /// only when the user enabled "Also text 112"; it cannot open links, so the
+  /// dial action remains the primary emergency path.
+  Future<void> sendCloudRecordingLink({
+    required String link,
+    int? sosLogId,
+    double? latitude,
+    double? longitude,
+  }) async {
+    final targets = await _loadTargets();
+    if (targets.isEmpty) {
+      await DatabaseHelper.instance.insertActivityLog(
+        ActivityLog(
+          type: 'sos',
+          detail: 'Cloud recording link ready, but no guardian numbers are '
+              'configured',
+        ),
+      );
+      return;
+    }
+
+    final body = buildCloudLinkMessage(
+      link: link,
+      latitude: latitude,
+      longitude: longitude,
+    );
+
+    for (final target in targets) {
+      final sent = await gateway.sendSms(target.phone, body);
+      if (!sent) {
+        await _enqueue(
+          kind: 'sms',
+          name: target.name,
+          phone: target.phone,
+          payload: body,
+        );
+      }
+      await DatabaseHelper.instance.insertActivityLog(
+        ActivityLog(
+          type: 'sos',
+          detail: 'Cloud recording link ${sent ? 'sent' : 'queued'} to '
+              '${target.name} (${target.phone})',
+        ),
+      );
+    }
+    notifyListeners();
+  }
+
   Future<void> resendLastRecording() async {
     final path = _lastRecordingPath;
     if (path == null || path.isEmpty) return;

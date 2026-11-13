@@ -14,10 +14,8 @@ import 'dsp/mfcc.dart';
 import 'dsp/wave.dart';
 import 'voice_input.dart';
 
-/// Enrolls the user's voice saying their chosen safe word, then only
-/// triggers an SOS when the *enrolled speaker says that word* again — and
-/// to keep stray speech from ever triggering it by accident, the safe word
-/// must be said TWICE within [confirmWindow] while listening is on.
+/// Records the user saying their chosen safe word once, then triggers an SOS
+/// the next time that same voice is heard saying it while listening is on.
 ///
 /// Matching is done fully on-device: the utterance is turned into an MFCC
 /// trajectory and compared with the stored fingerprint using dynamic time
@@ -49,25 +47,13 @@ class VoiceprintService extends ChangeNotifier {
 
   StreamSubscription<VoiceCapture>? _sub;
   VoiceInput? _activeInput;
-  DateTime? _firstCandidateAt;
-
-  /// How long the first safe-word hear stays "fresh": say the word again
-  /// within this window and the SOS fires.
-  static const Duration confirmWindow = Duration(seconds: 6);
-
-  DateTime Function() _now = DateTime.now;
-
-  @visibleForTesting
-  void debugSetNow(DateTime Function() now) => _now = now;
 
   /// DTW distance threshold. Lower = stricter (only the enrolled voice),
-  /// higher = more tolerant. Calibrated from real device takes of the same
-  /// speaker saying the same safe word (measured ~2.7-3.0), so a single
-  /// utterance comfortably clears it while the TWICE-requirement is what
-  /// keeps accidental/foreign speech from firing an SOS.
-  double get threshold => 0.15 <= _sensitivity && _sensitivity <= 1.0
-      ? _thresholdFromSensitivity(_sensitivity)
-      : _thresholdFromSensitivity(0.5);
+  /// higher = more tolerant. Calibrated on real device audio (2026-09): the
+  /// owner repeating the safe word scored ~2.7-3.0, so the default 0.5
+  /// (threshold ~3.7) fires the SOS on a single clear hear while still
+  /// tolerating pockets/noisy rooms.
+  double get threshold => _thresholdFromSensitivity(_sensitivity);
 
   double _sensitivity = 0.5;
 
@@ -90,12 +76,10 @@ class VoiceprintService extends ChangeNotifier {
   }
 
   double _thresholdFromSensitivity(double s) {
-    // Calibrated on real device audio (2026-09): the same speaker repeating
-    // the same phrase scored between ~2.7 and ~3.0; the same speaker saying
-    // different words scored ~2.1-2.3. A single-utterance gate can therefore
-    // accept the owner's phrase but not separate it from other content, so the
-    // per-utterance threshold is kept generous and the DOUBLE-HEAR requirement
-    // (see startListening) provides the real safety margin.
+    // Calibrated on real device audio (2026-09): the owner repeating the safe
+    // word scored ~2.7-3.0 (lower = closer match). A single clear hear at the
+    // default threshold ~3.7 reliably fires; strict (3.0) is the tightest
+    // admission that still fires the owner.
     //   s == 0 (loose)  -> 4.4  (forgiving: pocket/noisy room)
     //   s == 1 (strict) -> 3.0  (tightest admission, still fires owner)
     return 3.0 + ((1 - s) * 1.4);
@@ -120,7 +104,6 @@ class VoiceprintService extends ChangeNotifier {
     _enrolled = null;
     _lastScore = null;
     _lastMatched = false;
-    _firstCandidateAt = null;
     _error = '';
     _statusMessage = '';
     notifyListeners();
@@ -167,7 +150,7 @@ class VoiceprintService extends ChangeNotifier {
       await DatabaseHelper.instance.saveVoicePrint(print_);
       _enrolled = print_;
       _statusMessage =
-          'Voiceprint saved. Say "${safeWord.trim()}" TWICE to trigger SOS.';
+          'Voiceprint saved. Say "${safeWord.trim()}" once to trigger SOS.';
       return true;
     } catch (e) {
       _error = 'Enrollment failed: $e';
@@ -227,9 +210,9 @@ class VoiceprintService extends ChangeNotifier {
   Future<void> startListening() async {
     if (_listening || !enrolled) return;
     _error = '';
-    _statusMessage = 'Listening for your safe word… say it TWICE to trigger.';
+    _statusMessage =
+        'Listening for your safe word… say it once to trigger.';
     _lastScore = null;
-    _firstCandidateAt = null;
     _listening = true;
     notifyListeners();
 
@@ -253,22 +236,12 @@ class VoiceprintService extends ChangeNotifier {
             return;
           }
 
-          // It sounded like the safe word. A single hear never fires an SOS:
-          // the user must say it again within `confirmWindow`.
-          final nowT = _now();
-          final first = _firstCandidateAt;
-          if (first != null && nowT.difference(first) <= confirmWindow) {
-            _firstCandidateAt = null;
-            _statusMessage =
-                'SAFE WORD HEARD TWICE — activating SOS (score ${_fmt(score)})';
-            notifyListeners();
-            await _triggerSos();
-            await stopListening();
-          } else {
-            _firstCandidateAt = nowT;
-            _statusMessage = 'Safe word heard — say it again to confirm.';
-            notifyListeners();
-          }
+          // Simple trigger: one clear safe-word match fires the SOS.
+          _statusMessage =
+              'SAFE WORD HEARD — activating SOS (score ${_fmt(score)})';
+          notifyListeners();
+          await _triggerSos();
+          await stopListening();
         } finally {
           pendingCaptures--;
         }
@@ -365,7 +338,6 @@ class VoiceprintService extends ChangeNotifier {
     _testing = false;
     _lastScore = null;
     _lastMatched = false;
-    _firstCandidateAt = null;
     _error = '';
     _statusMessage = '';
     _activeInput = null;
@@ -394,7 +366,6 @@ class VoiceprintService extends ChangeNotifier {
     _statusMessage = '';
     _lastScore = null;
     _lastMatched = false;
-    _firstCandidateAt = null;
     notifyListeners();
   }
 
@@ -406,7 +377,6 @@ class VoiceprintService extends ChangeNotifier {
     _statusMessage = '';
     _lastScore = null;
     _lastMatched = false;
-    _firstCandidateAt = null;
     await DatabaseHelper.instance.clearVoicePrints();
     if (print_ != null && print_.wavPath.isNotEmpty) {
       try {

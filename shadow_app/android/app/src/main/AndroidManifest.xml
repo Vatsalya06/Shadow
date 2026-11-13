@@ -24,6 +24,9 @@
     <!-- Background monitoring (keeps timers + wake lock while other apps run) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- Keeps camera + microphone recording alive when SOS runs in background -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
@@ -76,6 +79,13 @@
             android:foregroundServiceType="location"
             android:stopWithTask="false"
             android:label="SHADOW monitoring" />
+        <!-- Keeps the SOS camera/microphone session alive in the background -->
+        <service
+            android:name=".ShadowRecordingService"
+            android:exported="false"
+            android:foregroundServiceType="camera|microphone"
+            android:stopWithTask="false"
+            android:label="SHADOW SOS recording" />
         <!-- Restart monitoring after a reboot -->
         <receiver
             android:name=".ShadowBootReceiver"

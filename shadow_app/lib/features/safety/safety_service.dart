@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../../data/database/database_helper.dart';
@@ -69,6 +70,7 @@ class SafetyService extends ChangeNotifier {
       final loc = await Permission.location.request();
       if (loc.isGranted) {
         await Permission.locationAlways.request();
+        await _startMonitorService();
       }
     } catch (_) {}
     _travelingMode = true;
@@ -91,6 +93,16 @@ class SafetyService extends ChangeNotifier {
     } catch (_) {}
     _logActivity('safety', 'Traveling mode OFF');
     notifyListeners();
+  }
+
+  /// Starts the native foreground service that keeps monitoring alive in the
+  /// background. Requires location permission to be already granted.
+  static const _serviceChannel = MethodChannel('shadow/service');
+
+  Future<void> _startMonitorService() async {
+    try {
+      await _serviceChannel.invokeMethod('startMonitorService');
+    } catch (_) {}
   }
 
   Future<void> markSafe() async {

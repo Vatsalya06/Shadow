@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../core/widgets/shell_app_bar.dart';
 import 'fake_call_schedule.dart';
 import 'fake_call_scheduler.dart';
 import 'sound_player.dart';
@@ -190,7 +191,10 @@ class _FakeCallScreenState extends State<FakeCallScreen> {
 
   Widget _buildSetup(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Fake Call')),
+      appBar: const ShellAppBar(
+        title: 'Fake Call',
+        subtitle: 'Schedule a believable escape call',
+      ),
       body: ListView(
         padding: const EdgeInsets.all(24),
         children: [
@@ -546,7 +550,7 @@ class _FakeCallScreenState extends State<FakeCallScreen> {
 
   Widget _buildEnded(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Fake Call')),
+      appBar: const ShellAppBar(title: 'Fake Call'),
       body: Center(
         child: Padding(
           padding: const EdgeInsets.all(24),

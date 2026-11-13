@@ -2,11 +2,16 @@ package com.shadow.shadow_safety
 
 import android.Manifest
 import android.app.PendingIntent
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -19,6 +24,9 @@ class MainActivity : FlutterActivity() {
     private companion object {
         const val CHANNEL = "shadow/guardian_alert"
         const val DEVICE_CHANNEL = "shadow/device"
+        const val SERVICE_CHANNEL = "shadow/service"
+        const val MEDIA_CHANNEL = "shadow/media"
+        const val SHADOW_MEDIA_FOLDER = "SHADOW"
         const val REQ_SMS = 4001
         const val REQ_CALL = 4002
     }
@@ -34,9 +42,26 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Keep the process + Dart monitoring alive while other apps are used.
-        try {
-            ShadowMonitorService.start(this)
-        } catch (_: Exception) {}
+        startMonitorServiceIfPermitted()
+    }
+
+    private fun startMonitorServiceIfPermitted() {
+        // On Android 10+ (API 29+), a foreground service with
+        // FOREGROUND_SERVICE_TYPE_LOCATION requires location permissions to
+        // already be granted at runtime (strictly enforced on API 36+).
+        val hasFine = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasFine || hasCoarse) {
+            try {
+                ShadowMonitorService.start(this)
+            } catch (_: Exception) {}
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -94,6 +119,120 @@ class MainActivity : FlutterActivity() {
                 }
                 else -> result.notImplemented()
             }
+        }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            SERVICE_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "startMonitorService" -> {
+                    startMonitorServiceIfPermitted()
+                    result.success(true)
+                }
+                "startRecordingService" -> {
+                    try {
+                        ShadowRecordingService.start(this)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "stopRecordingService" -> {
+                    try {
+                        ShadowRecordingService.stop(this)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            MEDIA_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "saveToGallery" -> {
+                    val path = call.argument<String>("path") ?: ""
+                    val displayName = call.argument<String>("displayName") ?: ""
+                    val mimeType = call.argument<String>("mimeType") ?: ""
+                    result.success(saveToGallery(path, displayName, mimeType))
+                }
+                "deleteFromGallery" -> {
+                    val uri = call.argument<String>("uri") ?: ""
+                    result.success(deleteFromGallery(uri))
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    /// Copies a finished SOS segment into the public MediaStore so it is
+    /// visible in the device gallery under Movies/SHADOW (or Music/SHADOW for
+    /// audio-only fallback). Returns the content:// URI or null on failure.
+    private fun saveToGallery(path: String, displayName: String, mimeType: String): String? {
+        return try {
+            val source = File(path)
+            if (!source.exists()) return null
+
+            val isAudio = mimeType.startsWith("audio/")
+            val collection = if (isAudio) {
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            } else {
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            }
+            val relativePath =
+                if (isAudio) "${Environment.DIRECTORY_MUSIC}/$SHADOW_MEDIA_FOLDER"
+                else "${Environment.DIRECTORY_MOVIES}/$SHADOW_MEDIA_FOLDER"
+            val resolvedName = displayName.ifBlank { source.name }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, resolvedName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(collection, values) ?: return null
+                contentResolver.openOutputStream(uri)?.use { output ->
+                    source.inputStream().use { input -> input.copyTo(output) }
+                } ?: return null
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+                uri.toString()
+            } else {
+                @Suppress("DEPRECATION")
+                val folder = File(
+                    Environment.getExternalStoragePublicDirectory(
+                        if (isAudio) Environment.DIRECTORY_MUSIC
+                        else Environment.DIRECTORY_MOVIES,
+                    ),
+                    SHADOW_MEDIA_FOLDER,
+                )
+                if (!folder.exists() && !folder.mkdirs()) return null
+                val target = File(folder, resolvedName)
+                source.copyTo(target, overwrite = true)
+                MediaScannerConnection.scanFile(
+                    this,
+                    arrayOf(target.absolutePath),
+                    arrayOf(mimeType),
+                    null,
+                )
+                Uri.fromFile(target).toString()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun deleteFromGallery(uriString: String): Boolean {
+        return try {
+            if (uriString.isBlank()) return false
+            contentResolver.delete(Uri.parse(uriString), null, null) > 0
+        } catch (_: Exception) {
+            false
         }
     }
 

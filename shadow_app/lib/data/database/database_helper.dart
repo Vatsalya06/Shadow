@@ -12,13 +12,14 @@ import '../models/voice_print.dart';
 import '../../features/fake_call/fake_call_schedule.dart';
 import '../models/emergency_contact.dart';
 import '../models/alert_outbox_item.dart';
+import '../models/recording_segment.dart';
 
 class DatabaseHelper {
   DatabaseHelper._privateConstructor();
   static final DatabaseHelper instance = DatabaseHelper._privateConstructor();
 
   static const String dbName = 'shadow_safety.db';
-  static const int dbVersion = 5;
+  static const int dbVersion = 6;
 
   static const String tableUsers = 'users';
   static const String tableSosLogs = 'sos_logs';
@@ -29,6 +30,7 @@ class DatabaseHelper {
   static const String tableEmergencyContacts = 'emergency_contacts';
   static const String tableSettings = 'settings';
   static const String tableAlertOutbox = 'alert_outbox';
+  static const String tableRecordingSegments = 'recording_segments';
 
   Database? _database;
 
@@ -102,6 +104,9 @@ class DatabaseHelper {
     if (oldVersion < 5) {
       await db.execute(_createAlertOutbox);
     }
+    if (oldVersion < 6) {
+      await db.execute(_createRecordingSegments);
+    }
   }
 
   static const String _createAlertOutbox = '''
@@ -114,6 +119,26 @@ class DatabaseHelper {
       attempts INTEGER NOT NULL DEFAULT 0,
       delivered INTEGER NOT NULL DEFAULT 0,
       last_attempt_at TEXT,
+      created_at TEXT NOT NULL
+    )
+  ''';
+
+  static const String _createRecordingSegments = '''
+    CREATE TABLE IF NOT EXISTS $tableRecordingSegments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sos_log_id INTEGER,
+      segment_number INTEGER NOT NULL DEFAULT 1,
+      started_at TEXT NOT NULL,
+      ended_at TEXT,
+      gallery_uri TEXT,
+      staging_path TEXT,
+      size_bytes INTEGER,
+      cloud_object_key TEXT,
+      cloud_url TEXT,
+      upload_status TEXT NOT NULL DEFAULT 'pending',
+      notify_status TEXT NOT NULL DEFAULT 'pending',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
       created_at TEXT NOT NULL
     )
   ''';
@@ -225,6 +250,7 @@ class DatabaseHelper {
     ''');
 
     await db.execute(_createAlertOutbox);
+    await db.execute(_createRecordingSegments);
 
     await seedEmergencyContacts(db);
   }
@@ -619,5 +645,72 @@ class DatabaseHelper {
   Future<int> deleteOutboxItem(int id) async {
     final db = await database;
     return db.delete(tableAlertOutbox, where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ==============================
+  // RECORDING SEGMENTS (gallery + cloud delivery)
+  // ==============================
+  Future<int> insertRecordingSegment(RecordingSegment segment) async {
+    final db = await database;
+    return db.insert(
+      tableRecordingSegments,
+      segment.toMap()..remove('id'),
+    );
+  }
+
+  Future<int> updateRecordingSegment(RecordingSegment segment) async {
+    final db = await database;
+    final id = segment.id;
+    if (id == null) {
+      throw ArgumentError('RecordingSegment must have an id to update');
+    }
+    return db.update(
+      tableRecordingSegments,
+      segment.toMap()..remove('id'),
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<RecordingSegment?> getRecordingSegment(int id) async {
+    final db = await database;
+    final rows = await db.query(
+      tableRecordingSegments,
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return RecordingSegment.fromMap(rows.first);
+  }
+
+  Future<List<RecordingSegment>> getPendingRecordingSegments() async {
+    final db = await database;
+    final rows = await db.query(
+      tableRecordingSegments,
+      where: "upload_status != 'uploaded' OR notify_status != 'sent'",
+      orderBy: 'created_at ASC, id ASC',
+    );
+    return rows.map((m) => RecordingSegment.fromMap(m)).toList();
+  }
+
+  Future<List<RecordingSegment>> getRecordingSegmentsForSos(int sosLogId) async {
+    final db = await database;
+    final rows = await db.query(
+      tableRecordingSegments,
+      where: 'sos_log_id = ?',
+      whereArgs: [sosLogId],
+      orderBy: 'segment_number ASC, id ASC',
+    );
+    return rows.map((m) => RecordingSegment.fromMap(m)).toList();
+  }
+
+  Future<int> deleteRecordingSegment(int id) async {
+    final db = await database;
+    return db.delete(
+      tableRecordingSegments,
+      where: 'id = ?',
+      whereArgs: [id],
+    );
   }
 }

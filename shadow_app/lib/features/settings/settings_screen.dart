@@ -62,12 +62,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final scheme = Theme.of(context).colorScheme;
 
     return Scaffold(
-      appBar: ShellAppBar(
+      appBar: const ShellAppBar(
         title: 'Settings',
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () => context.pop(),
-        ),
+        subtitle: 'Appearance, recordings and safety alerts',
       ),
       body: SafeArea(
         child: ListView(

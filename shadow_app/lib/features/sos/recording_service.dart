@@ -12,6 +12,24 @@ import 'sos_service.dart';
 
 enum RecordingMedium { none, video, audio }
 
+/// Metadata for a just-finalized segment, used by the delivery pipeline to
+/// name gallery/cloud files and persist accurate start/end timestamps.
+class RecordingSegmentCapture {
+  const RecordingSegmentCapture({
+    required this.path,
+    required this.segmentNumber,
+    required this.startedAt,
+    required this.endedAt,
+    required this.medium,
+  });
+
+  final String path;
+  final int segmentNumber;
+  final DateTime startedAt;
+  final DateTime endedAt;
+  final RecordingMedium medium;
+}
+
 class RecordingService extends ChangeNotifier {
   RecordingService._privateConstructor();
   static final RecordingService instance = RecordingService._privateConstructor();
@@ -23,6 +41,7 @@ class RecordingService extends ChangeNotifier {
   bool _starting = false;
   String? _error;
   CameraLensDirection _preferredLens = CameraLensDirection.front;
+  static const MethodChannel _serviceChannel = MethodChannel('shadow/service');
 
   // Auto-segmentation: every [segmentDuration] the live recording is
   // finalized (saved) and a fresh segment starts automatically, so long
@@ -32,6 +51,9 @@ class RecordingService extends ChangeNotifier {
   Timer? _segmentTimer;
   int _segmentNumber = 1;
   DateTime? _segmentStartedAt;
+  RecordingSegmentCapture? _lastCompletedSegment;
+  bool _rollingOver = false;
+  bool _nativeRecordingActive = false;
   Future<void> Function(String savedPath)? onSegmentSaved;
 
   RecordingMedium get medium => _medium;
@@ -43,6 +65,7 @@ class RecordingService extends ChangeNotifier {
   CameraLensDirection get preferredLens => _preferredLens;
   int get segmentNumber => _segmentNumber;
   DateTime? get segmentStartedAt => _segmentStartedAt;
+  RecordingSegmentCapture? get lastCompletedSegment => _lastCompletedSegment;
 
   Future<CameraLensDirection> flipCamera() async {
     _preferredLens = _preferredLens == CameraLensDirection.front
@@ -94,6 +117,9 @@ class RecordingService extends ChangeNotifier {
     _segmentNumber = 1;
     _medium = RecordingMedium.none;
     _recordingPath = null;
+    _lastCompletedSegment = null;
+    _rollingOver = false;
+    _nativeRecordingActive = false;
     _starting = false;
   }
 
@@ -129,6 +155,7 @@ class RecordingService extends ChangeNotifier {
       }
       _segmentStartedAt = DateTime.now();
       _armSegmentTimer();
+      await _setNativeRecordingActive(true);
       return true;
     } finally {
       _starting = false;
@@ -152,20 +179,29 @@ class RecordingService extends ChangeNotifier {
   Future<void> _rolloverSegment() async {
     if (!isRecording || _starting) return;
 
-    final savedPath = await stopRecording();
-    _segmentTimer?.cancel();
-    if (savedPath != null && savedPath.isNotEmpty) {
-      final callback = onSegmentSaved;
-      if (callback != null) {
-        try {
-          await callback(savedPath);
-        } catch (_) {}
+    _rollingOver = true;
+    String? savedPath;
+    try {
+      savedPath = await stopRecording();
+      _segmentTimer?.cancel();
+      if (savedPath != null && savedPath.isNotEmpty) {
+        final callback = onSegmentSaved;
+        if (callback != null) {
+          try {
+            await callback(savedPath);
+          } catch (_) {}
+        }
+      }
+
+      if (SosService.instance.phase != SosPhase.activated) return;
+      _segmentNumber++;
+      await startRecording();
+    } finally {
+      _rollingOver = false;
+      if (!isRecording) {
+        await _setNativeRecordingActive(false);
       }
     }
-
-    if (SosService.instance.phase != SosPhase.activated) return;
-    _segmentNumber++;
-    await startRecording();
     notifyListeners();
   }
 
@@ -225,6 +261,11 @@ class RecordingService extends ChangeNotifier {
   Future<String?> stopRecording() async {
     if (!isRecording) return null;
 
+    final completedNumber = _segmentNumber;
+    final completedStartedAt = _segmentStartedAt ?? DateTime.now();
+    final completedMedium = _medium;
+    final completedAt = DateTime.now();
+
     if (debugSessionOverride && _medium == RecordingMedium.audio) {
       _segmentTimer?.cancel();
       _segmentTimer = null;
@@ -232,6 +273,15 @@ class RecordingService extends ChangeNotifier {
       final path = _recordingPath;
       _medium = RecordingMedium.none;
       _recordingPath = null;
+      if (path != null && path.isNotEmpty) {
+        _lastCompletedSegment = RecordingSegmentCapture(
+          path: path,
+          segmentNumber: completedNumber,
+          startedAt: completedStartedAt,
+          endedAt: completedAt,
+          medium: completedMedium,
+        );
+      }
       notifyListeners();
       return path;
     }
@@ -266,8 +316,18 @@ class RecordingService extends ChangeNotifier {
 
     _recordingPath = resultPath;
     _medium = RecordingMedium.none;
+    if (!_rollingOver) {
+      await _setNativeRecordingActive(false);
+    }
 
     if (resultPath != null && resultPath.isNotEmpty) {
+      _lastCompletedSegment = RecordingSegmentCapture(
+        path: resultPath,
+        segmentNumber: completedNumber,
+        startedAt: completedStartedAt,
+        endedAt: completedAt,
+        medium: completedMedium,
+      );
       await SosService.instance.setRecordingPath(resultPath);
     }
 
@@ -312,6 +372,7 @@ class RecordingService extends ChangeNotifier {
     } catch (_) {}
     _medium = RecordingMedium.none;
     _recordingPath = null;
+    await _setNativeRecordingActive(false);
     if (path != null) {
       try {
         final file = File(path);
@@ -319,6 +380,16 @@ class RecordingService extends ChangeNotifier {
       } catch (_) {}
     }
     notifyListeners();
+  }
+
+  Future<void> _setNativeRecordingActive(bool active) async {
+    if (active == _nativeRecordingActive) return;
+    try {
+      await _serviceChannel.invokeMethod(
+        active ? 'startRecordingService' : 'stopRecordingService',
+      );
+      _nativeRecordingActive = active;
+    } catch (_) {}
   }
 
   Future<void> _disposeVideoController() async {

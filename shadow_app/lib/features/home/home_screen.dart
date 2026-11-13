@@ -111,7 +111,7 @@ class HomeScreen extends ConsumerWidget {
                       child: _QuickActionCard(
                         icon: Icons.travel_explore,
                         label: 'Safety Check-in',
-                        onTap: () => context.go(AppRoutes.checkin),
+                        onTap: () => context.push(AppRoutes.checkin),
                       ),
                     ),
                     const SizedBox(width: AppSpacing.sm),
@@ -119,7 +119,7 @@ class HomeScreen extends ConsumerWidget {
                       child: _QuickActionCard(
                         icon: Icons.record_voice_over,
                         label: 'Voice SOS',
-                        onTap: () => context.go(AppRoutes.voiceSos),
+                        onTap: () => context.push(AppRoutes.voiceSos),
                       ),
                     ),
                   ],

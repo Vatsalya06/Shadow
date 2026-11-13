@@ -54,7 +54,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         : '?';
 
     return Scaffold(
-      appBar: const ShellAppBar(title: 'Profile', showBackButton: false),
+      appBar: const ShellAppBar(
+        title: 'Profile',
+        subtitle: 'Your account, contacts and safety tools',
+      ),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(AppSpacing.md),

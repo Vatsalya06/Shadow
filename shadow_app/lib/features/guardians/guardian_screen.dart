@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/widgets/shell_app_bar.dart';
 import '../../data/database/database_helper.dart';
 import '../../data/models/emergency_contact.dart';
 import '../../data/models/user.dart';
@@ -88,7 +89,10 @@ class _GuardianScreenState extends State<GuardianScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Guardian Contacts')),
+      appBar: const ShellAppBar(
+        title: 'Guardian Contacts',
+        subtitle: 'People who receive your SOS alerts',
+      ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(

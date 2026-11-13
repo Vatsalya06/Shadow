@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../../core/widgets/shell_app_bar.dart';
 import 'voiceprint/voiceprint_service.dart';
 
+/// Voice SOS, simplified: record your safe word once, flip the switch, and
+/// say it when you need help. One clear utterance fires the SOS.
 class VoiceSosScreen extends StatefulWidget {
   const VoiceSosScreen({super.key});
 
@@ -37,22 +40,19 @@ class _VoiceSosScreenState extends State<VoiceSosScreen> {
     final theme = Theme.of(context);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Voice SOS')),
+      appBar: const ShellAppBar(
+        title: 'Voice SOS',
+        subtitle: 'Hands-free help with your safe word',
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           _ConceptCard(theme: theme),
           const SizedBox(height: 16),
-          if (!service.enrolled) _EnrollCard(service, _safeWordController)
-          else ...[
-            _EnrolledCard(service),
-            const SizedBox(height: 16),
-            _SensitivityCard(service),
-            const SizedBox(height: 16),
-            _ListenCard(service),
-            const SizedBox(height: 16),
-            _DangerZoneCard(service),
-          ],
+          if (!service.enrolled)
+            _EnrollCard(service, _safeWordController)
+          else
+            _ReadyCard(service),
           if (service.error.isNotEmpty) ...[
             const SizedBox(height: 16),
             Card(
@@ -82,26 +82,15 @@ class _ConceptCard extends StatelessWidget {
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        child: Row(
           children: [
-            Row(
-              children: [
-                Icon(Icons.record_voice_over, color: theme.colorScheme.primary),
-                const SizedBox(width: 8),
-                const Text(
-                  'Only your voice, only your safe word',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'First, record yourself saying a safe word (a phrase only you '
-              'would use). The app learns the sound of your voice for that '
-              'phrase. After that, when you speak it, Voice SOS fires — other '
-              'people or other words will not trigger it. Everything stays on '
-              'this device.',
+            Icon(Icons.record_voice_over, color: theme.colorScheme.primary),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Text(
+                'Record a safe word once. Say it out loud when you need help '
+                'and Shadow fires the SOS automatically.',
+              ),
             ),
           ],
         ),
@@ -125,21 +114,23 @@ class _EnrollCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              '1. Set your safe word',
-              style: TextStyle(fontWeight: FontWeight.bold),
+              'Set up',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
             ),
             const SizedBox(height: 8),
             TextField(
               controller: controller,
               decoration: const InputDecoration(
                 labelText: 'Safe word / phrase',
-                hintText: 'e.g. "activate shadow"',
+                hintText: 'e.g. "help" or "activate shadow"',
                 border: OutlineInputBorder(),
               ),
             ),
             const SizedBox(height: 12),
             const Text(
-              '2. Record yourself saying it once, clearly, in a quiet place.',
+              'Tap the button, then say the word once, clearly, in a quiet '
+              'place.',
+              style: TextStyle(fontSize: 13),
             ),
             const SizedBox(height: 12),
             if (service.enrolling) ...[
@@ -157,8 +148,7 @@ class _EnrollCard extends StatelessWidget {
               ),
             ] else
               FilledButton.icon(
-                onPressed: () =>
-                    service.enroll(controller.text.trim()),
+                onPressed: () => service.enroll(controller.text.trim()),
                 icon: const Icon(Icons.mic),
                 label: const Text('Record my safe word'),
               ),
@@ -173,8 +163,8 @@ class _EnrollCard extends StatelessWidget {
   }
 }
 
-class _EnrolledCard extends StatelessWidget {
-  const _EnrolledCard(this.service);
+class _ReadyCard extends StatelessWidget {
+  const _ReadyCard(this.service);
 
   final VoiceprintService service;
 
@@ -182,184 +172,91 @@ class _EnrolledCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Card(
-      color: theme.colorScheme.primaryContainer.withValues(alpha: 0.4),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          children: [
-            const Icon(Icons.check_circle, color: Colors.green),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Voiceprint enrolled',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Safe word: "${service.safeWord}" — say it TWICE to '
-                    'trigger SOS while listening is on.',
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _SensitivityCard extends StatelessWidget {
-  const _SensitivityCard(this.service);
-
-  final VoiceprintService service;
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Match strictness',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Strict = only a very close voice match fires. Loose = more '
-              'forgiving if the phone is in a pocket or noisy room.',
-              style: TextStyle(fontSize: 12),
-            ),
             Row(
               children: [
-                const Text('Loose'),
+                const Icon(Icons.check_circle, color: Colors.green),
+                const SizedBox(width: 12),
                 Expanded(
-                  child: Slider(
-                    value: service.sensitivity,
-                    onChanged: service.setSensitivity,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Voice SOS is ready',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Say "${service.safeWord}" once to trigger SOS.',
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ],
                   ),
                 ),
-                const Text('Strict'),
               ],
             ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ListenCard extends StatelessWidget {
-  const _ListenCard(this.service);
-
-  final VoiceprintService service;
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+            const SizedBox(height: 16),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Voice-activated SOS'),
               subtitle: Text(
                 service.listening
-                    ? 'Listening for "${service.safeWord}" — say it twice…'
-                    : 'Only your enrolled voice can trigger it.',
+                    ? 'Listening for "${service.safeWord}"…'
+                    : 'Flip this on, then say your safe word when you need '
+                        'help.',
               ),
               value: service.listening,
+              activeTrackColor: theme.colorScheme.error,
               onChanged: (v) => service.setListening(v),
             ),
-            if (service.listening || service.testing) ...[
-              const SizedBox(height: 12),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(Icons.graphic_eq, color: Colors.red),
-                  const SizedBox(width: 8),
-                  Text(
-                    service.testing
-                        ? 'Testing one utterance…'
-                        : 'Listening… run while Screen is open',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                ],
-              ),
-            ],
-            const SizedBox(height: 12),
-            if (service.testing)
-              const Center(
-                child: SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              )
-            else
-              OutlinedButton.icon(
-                onPressed: service.enrolled
-                    ? () => service.testMatch()
-                    : null,
-                icon: const Icon(Icons.science),
-                label: const Text('Test match (without triggering)'),
-              ),
-            if (service.lastScore != null) ...[
+            if (service.listening) ...[
               const SizedBox(height: 8),
-              Text(
-                'Last test score: ${service.lastScore!.toStringAsFixed(2)} '
-                '(threshold ${service.threshold.toStringAsFixed(2)}) — '
-                '${service.lastMatched ? "matched" : "no match"}',
-                style: const TextStyle(fontSize: 12),
+              Center(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.graphic_eq, color: Colors.red),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Listening…',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: theme.colorScheme.error,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _DangerZoneCard extends StatelessWidget {
-  const _DangerZoneCard(this.service);
-
-  final VoiceprintService service;
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: () async {
-                  if (service.listening) await service.setListening(false);
-                  await service.reEnroll();
-                },
-                icon: const Icon(Icons.replay),
-                label: const Text('Re-record safe word'),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: TextButton.icon(
-                onPressed: () async {
-                  if (service.listening) await service.setListening(false);
-                  await service.removeEnrollment();
-                },
-                icon: const Icon(Icons.delete_forever),
-                label: const Text('Remove'),
-              ),
+            if (service.statusMessage.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(service.statusMessage, style: const TextStyle(fontSize: 13)),
+            ],
+            const SizedBox(height: 8),
+            Divider(height: 24, color: theme.colorScheme.outlineVariant),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton.icon(
+                  onPressed: () async {
+                    await service.reEnroll();
+                  },
+                  icon: const Icon(Icons.replay, size: 18),
+                  label: const Text('Re-record'),
+                ),
+                const SizedBox(width: 8),
+                TextButton.icon(
+                  onPressed: () async {
+                    await service.removeEnrollment();
+                  },
+                  icon: const Icon(Icons.delete_forever, size: 18),
+                  label: const Text('Remove'),
+                ),
+              ],
             ),
           ],
         ),

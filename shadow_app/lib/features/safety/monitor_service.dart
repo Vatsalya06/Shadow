@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 
 import '../sos/guardian_alert_service.dart';
 import '../sos/low_battery_alert.dart';
+import '../sos/recording_delivery_service.dart';
 import 'risk/high_risk_zone_monitor.dart';
 
 /// Background duties that must tick while the process is alive:
@@ -35,6 +36,9 @@ class MonitorService with WidgetsBindingObserver {
   Future<void> tick() async {
     try {
       await GuardianAlertService.instance.flushOutbox();
+    } catch (_) {}
+    try {
+      await RecordingDeliveryService.instance.flushPending();
     } catch (_) {}
     try {
       await LowBatteryAlert.instance.poll();

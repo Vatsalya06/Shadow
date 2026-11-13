@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../core/widgets/shell_app_bar.dart';
 import 'anomaly/anomaly_engine.dart';
 import 'anomaly/anomaly_models.dart';
 import 'anomaly/anomaly_service.dart';
@@ -63,7 +64,10 @@ class _SafetyCheckinScreenState extends State<SafetyCheckinScreen> {
     final theme = Theme.of(context);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Safety Check-in')),
+      appBar: const ShellAppBar(
+        title: 'Safety Check-in',
+        subtitle: 'Journey monitoring and timed check-ins',
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [

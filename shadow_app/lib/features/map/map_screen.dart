@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,11 +11,61 @@ import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 
 import '../../app/routes.dart';
+import '../../app/theme.dart';
 import '../../core/widgets/shell_app_bar.dart';
+import '../safety/risk/risk_data_store.dart';
+import '../safety/risk/safe_route_service.dart';
 import 'heatmap_overlay.dart';
 
+/// One geocoded search result (nominatim).
+class _PlaceResult {
+  const _PlaceResult({required this.label, required this.point});
+
+  final String label;
+  final LatLng point;
+}
+
+/// One route returned by the routing engine, scored against the risk grid.
+class _ScoredRoute {
+  _ScoredRoute({
+    required this.points,
+    required this.safetyScore,
+    required this.distanceKm,
+    required this.durationSec,
+  });
+
+  final List<LatLng> points;
+  final double safetyScore;
+  final double distanceKm;
+  final double durationSec;
+
+  Color get color {
+    if (safetyScore >= 80.0) return Colors.green;
+    if (safetyScore >= 50.0) return Colors.orange;
+    return Colors.red;
+  }
+
+  String get summaryLabel {
+    final score = 'Safe ${safetyScore.toStringAsFixed(0)}/100';
+    final dist = distanceKm < 1
+        ? '${(distanceKm * 1000).round()} m'
+        : '${distanceKm.toStringAsFixed(1)} km';
+    return '$score • $dist • ${_formatDuration(durationSec)}';
+  }
+}
+
+String _formatDuration(double sec) {
+  if (sec >= 3600) {
+    final h = (sec / 3600).floor();
+    final m = ((sec % 3600) / 60).round();
+    return '$h h $m m';
+  }
+  return '${(sec / 60).ceil()} min';
+}
+
 /// Safe-map tab: live GPS tracking with automatic travel-mode detection,
-/// crime-risk heatmap overlay, road-risk routing, and one-tap SOS.
+/// crime-risk heatmap overlay, Google-Maps style destination search and
+/// safest-route routing, and one-tap SOS.
 class MapScreen extends StatefulWidget {
   static const route = '/map';
 
@@ -28,6 +79,8 @@ enum AutoTravelMode { driving, riding, walking }
 
 class _MapScreenState extends State<MapScreen> {
   final MapController _mapController = MapController();
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
 
   LatLng _currentLocation = const LatLng(12.9300, 77.6850);
   double _currentSpeedKmh = 0.0;
@@ -40,6 +93,22 @@ class _MapScreenState extends State<MapScreen> {
   bool _isHeatmapVisible = true;
   List<CircleMarker> _riskMarkers = [];
   StreamSubscription<Position>? _positionStream;
+
+  // ---- User-set destination (Google-Maps style) --------------------------
+  LatLng? _destination;
+  String _destinationLabel = '';
+  bool _hasCustomDestination = false;
+  List<_PlaceResult> _placeSuggestions = [];
+  bool _showSuggestions = false;
+  bool _searchingPlaces = false;
+  List<_ScoredRoute> _routeCandidates = [];
+  int _selectedRouteIndex = 0;
+  int _routeRequestSeq = 0;
+  DateTime _lastRouteAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  // ---- Risk scoring backend ----------------------------------------------
+  final RiskDataStore _riskStore = RiskDataStore();
+  RouteRiskService? _riskService;
 
   final List<LatLng> _nationalSafeHubs = [
     const LatLng(12.9360, 77.6980), // Bengaluru Safe Hub
@@ -86,6 +155,8 @@ class _MapScreenState extends State<MapScreen> {
   @override
   void dispose() {
     _positionStream?.cancel();
+    _searchController.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
@@ -93,6 +164,11 @@ class _MapScreenState extends State<MapScreen> {
     try {
       final String response =
           await rootBundle.loadString('assets/risk_interpolator.json');
+      // Feed the same risk grid to the route scorer so heatmap and routing
+      // agree on where danger is.
+      _riskStore.ingestDatasetJson(response);
+      _riskService = RouteRiskService(store: _riskStore);
+
       final Map<String, dynamic> data = json.decode(response);
       final List<dynamic> cells = data['cells'] ?? [];
 
@@ -163,7 +239,7 @@ class _MapScreenState extends State<MapScreen> {
       if (mounted) {
         _showSnackBar('Location disabled. Using default position.');
       }
-      _calculateAutoSafeRoute(_currentLocation);
+      _routeToDestinationOrHub(_currentLocation);
       if (mounted) {
         setState(() => _isLoading = false);
       }
@@ -177,7 +253,7 @@ class _MapScreenState extends State<MapScreen> {
         if (mounted) {
           _showSnackBar('Location permission denied.');
         }
-        _calculateAutoSafeRoute(_currentLocation);
+        _routeToDestinationOrHub(_currentLocation);
         if (mounted) {
           setState(() => _isLoading = false);
         }
@@ -230,11 +306,13 @@ class _MapScreenState extends State<MapScreen> {
       _currentLocation = userLatLng;
       _currentSpeedKmh = speedKmh;
       _autoTravelMode = detectedMode;
-      _autoDestination = _findNearestSafeHub(userLatLng);
+      if (!_hasCustomDestination) {
+        _autoDestination = _findNearestSafeHub(userLatLng);
+      }
     });
 
     _mapController.move(userLatLng, _mapController.camera.zoom);
-    _calculateAutoSafeRoute(userLatLng);
+    _routeToDestinationOrHub(userLatLng);
   }
 
   LatLng _findNearestSafeHub(LatLng userLocation) {
@@ -263,57 +341,139 @@ class _MapScreenState extends State<MapScreen> {
     }
   }
 
-  Future<void> _calculateAutoSafeRoute(LatLng origin) async {
-    final destination = _autoDestination;
-    final profile = _getOsrmProfile();
+  /// Routes to the user's chosen destination, or the nearest safe hub when no
+  /// destination has been picked. Throttled so the OSRM API is not hammered on
+  /// every GPS tick.
+  void _routeToDestinationOrHub(LatLng origin) {
+    final target = _destination ?? _autoDestination;
+    final now = DateTime.now();
+    if (now.difference(_lastRouteAt) < const Duration(seconds: 12) &&
+        _routeCandidates.isNotEmpty) {
+      return;
+    }
+    _lastRouteAt = now;
+    _calculateSafeRoute(origin, target);
+  }
+
+  Future<void> _calculateSafeRoute(LatLng origin, LatLng destination) async {
+    final seq = ++_routeRequestSeq;
+    if (mounted) {
+      setState(() => _isLoading = true);
+    }
 
     final url = Uri.parse(
-      'https://router.project-osrm.org/route/v1/$profile/'
+      'https://router.project-osrm.org/route/v1/${_getOsrmProfile()}/'
       '${origin.longitude},${origin.latitude};'
-      '${destination.longitude},${destination.latitude}?overview=full&geometries=geojson',
+      '${destination.longitude},${destination.latitude}'
+      '?overview=full&geometries=geojson&alternatives=3',
     );
 
     try {
       final response = await http.get(url);
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        final routes = data['routes'];
+      if (seq != _routeRequestSeq) return;
+      if (response.statusCode != 200) {
+        if (mounted) _showSnackBar('Routing service error (${response.statusCode}).');
+        return;
+      }
 
-        if (routes is! List || routes.isEmpty) {
-          if (mounted) {
-            _showSnackBar('No safe route available for the selected mode.');
-          }
-          return;
+      final data = json.decode(response.body);
+      final routes = data['routes'];
+
+      if (routes is! List || routes.isEmpty) {
+        if (mounted) {
+          _showSnackBar('No route available for the selected mode.');
         }
+        return;
+      }
 
-        final route = routes.first;
-        final geometry = route['geometry'];
-        final coordinates = geometry['coordinates'];
+      final List<_ScoredRoute> candidates = [];
+      for (final route in routes) {
+        final geometry = route['geometry'] as Map<String, dynamic>?;
+        final coordinates = geometry?['coordinates'] as List<dynamic>? ?? const [];
 
-        if (coordinates is! List || coordinates.isEmpty) {
-          if (mounted) {
-            _showSnackBar('Route data is incomplete.');
-          }
-          return;
-        }
+        if (coordinates.isEmpty) continue;
 
         final points = coordinates
             .map((coord) => LatLng(coord[1].toDouble(), coord[0].toDouble()))
             .toList();
 
-        final score = _calculateRouteSafetyScore(points);
+        final distanceKm = ((route['distance'] as num?)?.toDouble() ?? 0) / 1000;
+        final durationSec = (route['duration'] as num?)?.toDouble() ?? 0;
 
-        if (!mounted) return;
-        setState(() {
-          _routePoints = points;
-          _safetyScore = score;
-        });
+        double score;
+        final service = _riskService;
+        if (service != null && _riskStore.cellCount > 0) {
+          final result = await service.scoreRoute([
+            for (final p in points) (p.latitude, p.longitude),
+          ]);
+          score = result.safetyScore;
+        } else {
+          // No risk grid loaded yet — fall back to the local zone heuristic.
+          score = _calculateRouteSafetyScore(points);
+        }
+        if (seq != _routeRequestSeq) return;
+
+        candidates.add(_ScoredRoute(
+          points: points,
+          safetyScore: score,
+          distanceKm: distanceKm,
+          durationSec: durationSec,
+        ));
       }
+
+      if (candidates.isEmpty) {
+        if (mounted) _showSnackBar('Route data is incomplete.');
+        return;
+      }
+
+      // Safest route first.
+      candidates.sort((a, b) => b.safetyScore.compareTo(a.safetyScore));
+
+      if (!mounted) return;
+      setState(() {
+        _routeCandidates = candidates;
+        _selectedRouteIndex = 0;
+        _routePoints = candidates.first.points;
+        _safetyScore = candidates.first.safetyScore;
+
+        // Open the map to fit the whole journey.
+        _fitToPoints([origin, destination]);
+      });
     } catch (e) {
-      if (mounted) {
+      if (seq == _routeRequestSeq && mounted) {
         _showSnackBar('Routing service error: $e');
       }
+    } finally {
+      if (seq == _routeRequestSeq && mounted) {
+        setState(() => _isLoading = false);
+      }
     }
+  }
+
+  void _fitToPoints(List<LatLng> points) {
+    var minLat = points.first.latitude;
+    var maxLat = points.first.latitude;
+    var minLng = points.first.longitude;
+    var maxLng = points.first.longitude;
+    for (final p in points) {
+      if (p.latitude < minLat) minLat = p.latitude;
+      if (p.latitude > maxLat) maxLat = p.latitude;
+      if (p.longitude < minLng) minLng = p.longitude;
+      if (p.longitude > maxLng) maxLng = p.longitude;
+    }
+    final center = LatLng((minLat + maxLat) / 2, (minLng + maxLng) / 2);
+
+    // Approximate zoom from the bounding box (latitude dominates in ratio).
+    final latSpan = (maxLat - minLat).abs();
+    final lngSpan = (maxLng - minLng).abs();
+    final span = latSpan > lngSpan ? latSpan : lngSpan;
+    if (span <= 0) {
+      _mapController.move(center, 14.0);
+      return;
+    }
+    // 360 / span with a clamp, so very short trips don't over-zoom the tiles.
+    final zoom = (math.log(360.0 / span) / math.ln2 - 0.5).clamp(4.0, 17.0);
+    _mapController.move(center, zoom);
   }
 
   double _calculateRouteSafetyScore(List<LatLng> points) {
@@ -333,10 +493,95 @@ class _MapScreenState extends State<MapScreen> {
     return (100.0 - deductions).clamp(0.0, 100.0);
   }
 
-  Color _getRouteColor() {
-    if (_safetyScore >= 80.0) return Colors.green;
-    if (_safetyScore >= 50.0) return Colors.orange;
-    return Colors.red;
+  // ---- Destination search & selection -------------------------------------
+
+  Future<void> _searchPlaces(String query) async {
+    final q = query.trim();
+    if (q.isEmpty) {
+      setState(() {
+        _placeSuggestions = [];
+        _showSuggestions = false;
+      });
+      return;
+    }
+    setState(() => _searchingPlaces = true);
+
+    try {
+      final url = Uri.parse(
+        'https://nominatim.openstreetmap.org/search?format=json'
+        '&limit=6&addressdetails=0&q=${Uri.encodeQueryComponent(q)}',
+      );
+      final response = await http.get(url, headers: const {
+        'User-Agent': 'shadow_safety_app (personal safety app)',
+      });
+      if (response.statusCode != 200) {
+        if (mounted) _showSnackBar('Search service unavailable.');
+        return;
+      }
+      final list = json.decode(response.body) as List<dynamic>;
+      final results = <_PlaceResult>[
+        for (final e in list)
+          _PlaceResult(
+            label: (e['display_name'] as String?) ?? 'Unknown place',
+            point: LatLng(
+              double.parse(e['lat'].toString()),
+              double.parse(e['lon'].toString()),
+            ),
+          ),
+      ];
+      if (!mounted) return;
+      setState(() {
+        _placeSuggestions = results;
+        _showSuggestions = results.isNotEmpty;
+      });
+    } catch (e) {
+      if (mounted) _showSnackBar('Search error: $e');
+    } finally {
+      if (mounted) setState(() => _searchingPlaces = false);
+    }
+  }
+
+  Future<void> _setDestination(LatLng dest, {String label = ''}) async {
+    _searchFocus.unfocus();
+    setState(() {
+      _destination = dest;
+      _destinationLabel = label.isNotEmpty ? label : 'Selected location';
+      _hasCustomDestination = true;
+      _showSuggestions = false;
+      _placeSuggestions = [];
+      _searchController.text = _destinationLabel;
+      _selectedRouteIndex = 0;
+    });
+    await _calculateSafeRoute(_currentLocation, dest);
+  }
+
+  void _clearDestination() {
+    _searchController.clear();
+    setState(() {
+      _destination = null;
+      _destinationLabel = '';
+      _hasCustomDestination = false;
+      _showSuggestions = false;
+      _placeSuggestions = [];
+      _selectedRouteIndex = 0;
+      _routeCandidates = [];
+      _routePoints = [];
+    });
+    _routeToDestinationOrHub(_currentLocation);
+  }
+
+  void _selectRoute(int index) {
+    if (index < 0 || index >= _routeCandidates.length) return;
+    setState(() {
+      _selectedRouteIndex = index;
+      final route = _routeCandidates[index];
+      _routePoints = route.points;
+      _safetyScore = route.safetyScore;
+    });
+  }
+
+  void _onMapLongPress(TapPosition tapPosition, LatLng point) {
+    _setDestination(point);
   }
 
   String _getModeText(AutoTravelMode mode) {
@@ -380,7 +625,7 @@ class _MapScreenState extends State<MapScreen> {
     return Scaffold(
       appBar: ShellAppBar(
         title: 'Safe Map',
-        showBackButton: false,
+        subtitle: 'Risk-aware routes and safety heatmap',
         actions: [
           IconButton(
             icon: Icon(_isHeatmapVisible ? Icons.blur_on : Icons.blur_off),
@@ -398,9 +643,10 @@ class _MapScreenState extends State<MapScreen> {
         children: [
           FlutterMap(
             mapController: _mapController,
-            options: const MapOptions(
-              initialCenter: LatLng(15.30, 75.70),
+            options: MapOptions(
+              initialCenter: const LatLng(15.30, 75.70),
               initialZoom: 6.0,
+              onLongPress: _onMapLongPress,
             ),
             children: [
               TileLayer(
@@ -410,20 +656,86 @@ class _MapScreenState extends State<MapScreen> {
               if (_isHeatmapVisible) const HeatmapOverlay(),
               CircleLayer(circles: _safetyHeatmapZones),
               CircleLayer(circles: _riskMarkers),
+              if (_routeCandidates.length > 1)
+                PolylineLayer(
+                  polylines: [
+                    for (var i = 0; i < _routeCandidates.length; i++)
+                      if (i != _selectedRouteIndex)
+                        Polyline(
+                          points: _routeCandidates[i].points,
+                          strokeWidth: 4.0,
+                          color: _isDarkMode
+                              ? Colors.white54
+                              : Colors.grey.withValues(alpha: 0.6),
+                        ),
+                  ],
+                ),
               if (_routePoints.isNotEmpty)
                 PolylineLayer(
                   polylines: [
                     Polyline(
                       points: _routePoints,
-                      strokeWidth: 4.0,
-                      color: _getRouteColor(),
+                      strokeWidth: 5.0,
+                      color: _safetyScore >= 80.0
+                          ? Colors.green
+                          : _safetyScore >= 50.0
+                              ? Colors.orange
+                              : Colors.red,
                     ),
                   ],
                 ),
+              MarkerLayer(
+                markers: [
+                  Marker(
+                    point: _currentLocation,
+                    width: 34,
+                    height: 34,
+                    alignment: Alignment.topCenter,
+                    child: Container(
+                      decoration: const BoxDecoration(
+                        color: Colors.blue,
+                        shape: BoxShape.circle,
+                        border: Border.fromBorderSide(
+                          BorderSide(color: Colors.white, width: 3),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (_destination case final LatLng dest?)
+                    Marker(
+                      point: dest,
+                      width: 40,
+                      height: 40,
+                      alignment: Alignment.topCenter,
+                      child: const Icon(
+                        Icons.location_on,
+                        color: Colors.red,
+                        size: 40,
+                      ),
+                    ),
+                ],
+              ),
             ],
           ),
           if (_isLoading)
             const Center(child: CircularProgressIndicator()),
+          _DestinationSearchBar(
+            controller: _searchController,
+            focusNode: _searchFocus,
+            searching: _searchingPlaces,
+            suggestions: _placeSuggestions,
+            showSuggestions: _showSuggestions,
+            hasDestination: _hasCustomDestination,
+            destinationLabel: _destinationLabel,
+            isDarkMode: _isDarkMode,
+            onChanged: _searchPlaces,
+            onSelected: (result) => _setDestination(result.point, label: result.label),
+            onClear: _clearDestination,
+            onTapMap: () {
+              _searchFocus.unfocus();
+              if (mounted) setState(() => _showSuggestions = false);
+            },
+          ),
           if (_isHeatmapVisible)
             const Positioned(
               left: 16,
@@ -432,7 +744,7 @@ class _MapScreenState extends State<MapScreen> {
             ),
           Positioned(
             left: 16,
-            top: 16,
+            top: 76,
             child: _TravelStatusCard(
               modeText: _getModeText(_autoTravelMode),
               speedKmh: _currentSpeedKmh,
@@ -465,6 +777,24 @@ class _MapScreenState extends State<MapScreen> {
               ],
             ),
           ),
+          if (_hasCustomDestination && _routeCandidates.isNotEmpty)
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 96,
+              child: _RouteInfoCard(
+                destinationLabel: _destinationLabel,
+                selected: _routeCandidates[_selectedRouteIndex],
+                totalOptions: _routeCandidates.length,
+                onSwitchRoute: _routeCandidates.length > 1
+                    ? () => _selectRoute(
+                          (_selectedRouteIndex + 1) % _routeCandidates.length,
+                        )
+                    : null,
+                onClear: _clearDestination,
+                isDarkMode: _isDarkMode,
+              ),
+            ),
           Positioned(
             left: 16,
             right: 16,
@@ -481,7 +811,245 @@ class _MapScreenState extends State<MapScreen> {
               ),
             ),
           ),
+          // Tap-away layer to close the suggestion list.
+          if (_showSuggestions)
+            Positioned.fill(
+              child: GestureDetector(
+                onTap: () {
+                  _searchFocus.unfocus();
+                  setState(() => _showSuggestions = false);
+                },
+                child: const SizedBox.expand(),
+              ),
+            ),
         ],
+      ),
+    );
+  }
+}
+
+/// Top destination search bar with live suggestions.
+class _DestinationSearchBar extends StatelessWidget {
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final bool searching;
+  final List<_PlaceResult> suggestions;
+  final bool showSuggestions;
+  final bool hasDestination;
+  final String destinationLabel;
+  final bool isDarkMode;
+  final ValueChanged<String> onChanged;
+  final ValueChanged<_PlaceResult> onSelected;
+  final VoidCallback onClear;
+  final VoidCallback onTapMap;
+
+  const _DestinationSearchBar({
+    required this.controller,
+    required this.focusNode,
+    required this.searching,
+    required this.suggestions,
+    required this.showSuggestions,
+    required this.hasDestination,
+    required this.destinationLabel,
+    required this.isDarkMode,
+    required this.onChanged,
+    required this.onSelected,
+    required this.onClear,
+    required this.onTapMap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final surface = isDarkMode ? AppColors.surfaceDark : Colors.white;
+    final onSurface = isDarkMode ? AppColors.onSurfaceDark : AppColors.onSurfaceLight;
+
+    return Positioned(
+      left: 16,
+      right: 16,
+      top: 10,
+      child: Material(
+        elevation: 3,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        color: surface,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                const SizedBox(width: 12),
+                Icon(Icons.search, color: onSurface.withValues(alpha: 0.6)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: controller,
+                    focusNode: focusNode,
+                    textCapitalization: TextCapitalization.words,
+                    onChanged: onChanged,
+                    onTap: () => onTapMap(),
+                    onSubmitted: (value) {
+                      if (suggestions.isNotEmpty) {
+                        onSelected(suggestions.first);
+                      }
+                    },
+                    style: TextStyle(color: onSurface),
+                    decoration: InputDecoration(
+                      hintText: 'Search destination',
+                      hintStyle: TextStyle(
+                        color: onSurface.withValues(alpha: 0.5),
+                      ),
+                      border: InputBorder.none,
+                      filled: false,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                  ),
+                ),
+                if (searching)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: onSurface.withValues(alpha: 0.6),
+                      ),
+                    ),
+                  )
+                else if (hasDestination || controller.text.isNotEmpty)
+                  IconButton(
+                    tooltip: 'Clear destination',
+                    icon: const Icon(Icons.close),
+                    color: onSurface.withValues(alpha: 0.7),
+                    onPressed: () => onClear(),
+                  ),
+                const SizedBox(width: 8),
+              ],
+            ),
+            if (showSuggestions)
+              Divider(
+                height: 1,
+                color: onSurface.withValues(alpha: 0.15),
+              ),
+            if (showSuggestions)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 220),
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  padding: EdgeInsets.zero,
+                  itemCount: suggestions.length,
+                  itemBuilder: (context, index) {
+                    final result = suggestions[index];
+                    return ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.place_outlined, size: 20),
+                      title: Text(
+                        result.label,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13, color: onSurface),
+                      ),
+                      onTap: () => onSelected(result),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Bottom card showing the selected (safest) route summary.
+class _RouteInfoCard extends StatelessWidget {
+  final String destinationLabel;
+  final _ScoredRoute selected;
+  final int totalOptions;
+  final VoidCallback? onSwitchRoute;
+  final VoidCallback onClear;
+  final bool isDarkMode;
+
+  const _RouteInfoCard({
+    required this.destinationLabel,
+    required this.selected,
+    required this.totalOptions,
+    required this.onSwitchRoute,
+    required this.onClear,
+    required this.isDarkMode,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final surface = isDarkMode ? AppColors.surfaceDark : Colors.white;
+    final onSurface = isDarkMode ? AppColors.onSurfaceDark : AppColors.onSurfaceLight;
+
+    return Material(
+      elevation: 4,
+      borderRadius: BorderRadius.circular(AppRadius.lg),
+      color: surface,
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Row(
+          children: [
+            Icon(Icons.flag, color: selected.color),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    destinationLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTypography.titleSmall.copyWith(color: onSurface),
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      Text(
+                        selected.summaryLabel,
+                        style: TextStyle(fontSize: 12, color: onSurface),
+                      ),
+                      if (totalOptions > 1) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: selected.color.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            '1 of $totalOptions',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: selected.color,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            if (onSwitchRoute != null)
+              TextButton(
+                onPressed: onSwitchRoute,
+                child: const Text('Switch'),
+              ),
+            IconButton(
+              tooltip: 'Clear destination',
+              icon: const Icon(Icons.close, size: 18),
+              color: onSurface.withValues(alpha: 0.7),
+              onPressed: onClear,
+            ),
+          ],
+        ),
       ),
     );
   }

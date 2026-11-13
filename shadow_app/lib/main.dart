@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -12,6 +13,7 @@ import 'features/safety/monitor_service.dart';
 import 'features/safety/notification_service.dart';
 import 'features/sos/guardian_alert_service.dart';
 import 'features/sos/low_battery_alert.dart';
+import 'features/sos/recording_delivery_service.dart';
 import 'features/sos/recording_service.dart';
 import 'features/sos/sos_service.dart';
 
@@ -33,11 +35,25 @@ Future<void> main() async {
   };
   // AnomalyService constructor already bridges engine -> notifications/SOS.
   AnomalyService.instance;
-  // A saved SOS recording segment -> guardian delivery (MMS). Only fired for
-  // active SOS sessions, never for casual manual recordings.
-  Future<void> deliverToGuardians(String path) async {
-    if (SosService.instance.phase != SosPhase.activated) return;
-    await GuardianAlertService.instance.sendRecordingToGuardians(path);
+  // A saved SOS segment -> public gallery + cloud upload + signed SMS link to
+  // guardians. Only fired for active SOS sessions, never for casual manual
+  // recordings. Failures stay in the local delivery queue and are retried.
+  Future<void> deliverSegment(
+    String path, {
+    bool allowCompleted = false,
+  }) async {
+    if (!allowCompleted && SosService.instance.phase != SosPhase.activated) {
+      return;
+    }
+    final capture = RecordingService.instance.lastCompletedSegment;
+    final matches = capture != null && capture.path == path;
+    await RecordingDeliveryService.instance.deliverSegment(
+      path,
+      segmentNumber: matches ? capture.segmentNumber : null,
+      startedAt: matches ? capture.startedAt : null,
+      endedAt: matches ? capture.endedAt : null,
+      allowCompleted: allowCompleted,
+    );
   }
 
   SosService.instance
@@ -45,7 +61,7 @@ Future<void> main() async {
     ..onCompleteStopRecord = () async {
       final path = await RecordingService.instance.stopRecording();
       if (path != null && path.isNotEmpty) {
-        await deliverToGuardians(path);
+        await deliverSegment(path, allowCompleted: true);
       }
     }
     ..onCancelDiscardRecord = RecordingService.instance.cancelRecording
@@ -55,9 +71,15 @@ Future<void> main() async {
           latitude: latitude,
           longitude: longitude,
         );
-  RecordingService.instance.onSegmentSaved = deliverToGuardians;
+  RecordingService.instance.onSegmentSaved = deliverSegment;
   // Background duties: outbox flush while the process is alive + on resume.
   MonitorService.instance.start();
+  try {
+    // Restart the foreground monitor service if location was already granted
+    // in a previous session (the native side checks the actual permission).
+    const MethodChannel('shadow/service')
+        .invokeMethod('startMonitorService');
+  } catch (_) {}
   await GuardianAlertService.instance.refreshPendingCount();
   await LowBatteryAlert.instance.refreshDestinationCache();
   await FakeCallScheduler.instance.initialize();

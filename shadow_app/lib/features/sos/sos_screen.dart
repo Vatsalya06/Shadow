@@ -1,9 +1,13 @@
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 
+import '../../core/widgets/shell_app_bar.dart';
 import '../../data/models/sos_log.dart';
+import 'destination_picker.dart';
 import 'guardian_alert_service.dart';
 import 'low_battery_alert.dart';
+import '../../data/models/recording_segment.dart';
+import 'recording_delivery_service.dart';
 import 'recording_service.dart';
 import 'sos_service.dart';
 
@@ -54,7 +58,10 @@ class _SosScreenState extends State<SosScreen> {
     final theme = Theme.of(context);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('SOS')),
+      appBar: const ShellAppBar(
+        title: 'SOS',
+        subtitle: 'Emergency help and live evidence',
+      ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(
@@ -255,6 +262,8 @@ class _ActiveSosPanelState extends State<_ActiveSosPanel> {
         ),
         const SizedBox(height: 12),
         _SosRecordingPanel(onComplete: widget.onComplete),
+        const SizedBox(height: 12),
+        const _EvidenceDeliveryCard(),
         const SizedBox(height: 16),
         _GuardianAlertCard(log: log),
       ],
@@ -481,6 +490,179 @@ Widget _recordingIndicator(BuildContext context) {
   }
 }
 
+class _EvidenceDeliveryCard extends StatefulWidget {
+  const _EvidenceDeliveryCard();
+
+  @override
+  State<_EvidenceDeliveryCard> createState() => _EvidenceDeliveryCardState();
+}
+
+class _EvidenceDeliveryCardState extends State<_EvidenceDeliveryCard> {
+  @override
+  void initState() {
+    super.initState();
+    RecordingDeliveryService.instance.addListener(_onChange);
+  }
+
+  @override
+  void dispose() {
+    RecordingDeliveryService.instance.removeListener(_onChange);
+    super.dispose();
+  }
+
+  void _onChange() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final service = RecordingDeliveryService.instance;
+    final sosLogId = SosService.instance.activeLog?.id;
+    final segments = service.recentSegments
+        .where((segment) => segment.sosLogId == sosLogId)
+        .toList();
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.cloud_done_outlined, size: 20),
+                SizedBox(width: 8),
+                Text(
+                  'Evidence delivery',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (segments.isEmpty)
+              const Text(
+                'Each 10-minute segment is saved to your gallery, uploaded, '
+                'then shared with guardians as a secure link.',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              )
+            else
+              for (final segment in segments) ...[
+                _SegmentStatus(segment: segment),
+                if (segment != segments.last) const Divider(height: 20),
+              ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SegmentStatus extends StatelessWidget {
+  const _SegmentStatus({required this.segment});
+
+  final RecordingSegment segment;
+
+  @override
+  Widget build(BuildContext context) {
+    final cloudLabel = switch (segment.uploadStatus) {
+      RecordingSegment.uploadDone => 'Cloud uploaded',
+      RecordingSegment.uploadFailed => 'Cloud retry queued',
+      RecordingSegment.uploadUploading => 'Uploading to cloud…',
+      _ => 'Cloud upload pending',
+    };
+    final guardianLabel = segment.notified
+        ? 'Link sent to guardians'
+        : 'Guardian link pending';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Segment ${segment.segmentNumber}',
+          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+        ),
+        const SizedBox(height: 6),
+        _StatusLine(
+          icon: segment.galleryUri == null
+              ? Icons.hourglass_top
+              : Icons.photo_library_outlined,
+          label: segment.galleryUri == null
+              ? 'Gallery publish pending'
+              : 'Saved to gallery',
+          ok: segment.galleryUri != null,
+        ),
+        _StatusLine(
+          icon: segment.uploaded
+              ? Icons.cloud_done_outlined
+              : Icons.cloud_upload_outlined,
+          label: cloudLabel,
+          ok: segment.uploaded,
+        ),
+        _StatusLine(
+          icon: segment.notified ? Icons.sms_outlined : Icons.schedule,
+          label: guardianLabel,
+          ok: segment.notified,
+        ),
+        if (segment.lastError?.isNotEmpty == true &&
+            !segment.uploaded &&
+            segment.uploadStatus == RecordingSegment.uploadFailed)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              'Cloud upload will retry automatically when configured/online.',
+              style: TextStyle(
+                fontSize: 11,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _StatusLine extends StatelessWidget {
+  const _StatusLine({
+    required this.icon,
+    required this.label,
+    required this.ok,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool ok;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Icon(
+            icon,
+            size: 16,
+            color: ok
+                ? Colors.green.shade700
+                : Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                color: ok
+                    ? Colors.green.shade700
+                    : Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _GuardianAlertCard extends StatefulWidget {
   const _GuardianAlertCard({required this.log});
 
@@ -688,23 +870,15 @@ class _DestinationCard extends StatefulWidget {
 }
 
 class _DestinationCardState extends State<_DestinationCard> {
-  final _labelController = TextEditingController();
-  final _latController = TextEditingController();
-  final _lngController = TextEditingController();
-
   @override
   void initState() {
     super.initState();
     LowBatteryAlert.instance.addListener(_onChange);
-    _syncControllers();
   }
 
   @override
   void dispose() {
     LowBatteryAlert.instance.removeListener(_onChange);
-    _labelController.dispose();
-    _latController.dispose();
-    _lngController.dispose();
     super.dispose();
   }
 
@@ -712,84 +886,22 @@ class _DestinationCardState extends State<_DestinationCard> {
     if (mounted) setState(() {});
   }
 
-  void _syncControllers() {
-    final pin = LowBatteryAlert.instance.cachedDestination;
-    _labelController.text = pin?.label ?? '';
-    _latController.text = pin?.latitude.toString() ?? '';
-    _lngController.text = pin?.longitude.toString() ?? '';
-  }
-
-  Future<void> _openEditor() async {
+  Future<void> _openPicker() async {
     final alert = LowBatteryAlert.instance;
-    // Prefill from the DB only when the cache is cold (first ever open).
     if (alert.cachedDestination == null) {
       await alert.refreshDestinationCache();
-      _syncControllers();
     }
     if (!mounted) return;
 
-    await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Destination for ETA'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: _labelController,
-              decoration: const InputDecoration(
-                labelText: 'Label (e.g. Home)',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _latController,
-              decoration: const InputDecoration(
-                labelText: 'Latitude',
-                border: OutlineInputBorder(),
-              ),
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _lngController,
-              decoration: const InputDecoration(
-                labelText: 'Longitude',
-                border: OutlineInputBorder(),
-              ),
-              keyboardType: TextInputType.number,
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              await alert.clearDestination();
-              _syncControllers();
-              if (context.mounted) Navigator.of(context).pop();
-            },
-            child: const Text('Clear'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final lat = double.tryParse(_latController.text.trim());
-              final lng = double.tryParse(_lngController.text.trim());
-              if (lat == null || lng == null) return;
-              alert.setDestination(
-                DestinationPin(
-                  latitude: lat,
-                  longitude: lng,
-                  label: _labelController.text.trim(),
-                ),
-              );
-              Navigator.of(context).pop();
-            },
-            child: const Text('Save'),
-          ),
-        ],
+    final pin = await Navigator.of(context).push<DestinationPin>(
+      MaterialPageRoute(
+        builder: (_) =>
+            DestinationPickerScreen(initial: alert.cachedDestination),
       ),
     );
+    if (pin != null && mounted) {
+      await alert.setDestination(pin);
+    }
   }
 
   @override
@@ -820,11 +932,23 @@ class _DestinationCardState extends State<_DestinationCard> {
               'when set)',
               style: const TextStyle(fontSize: 13),
             ),
+            if (pin != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                '${pin.latitude.toStringAsFixed(5)}, '
+                '${pin.longitude.toStringAsFixed(5)}',
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: Colors.grey,
+                  fontFamily: 'monospace',
+                ),
+              ),
+            ],
             const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerLeft,
               child: OutlinedButton.icon(
-                onPressed: _openEditor,
+                onPressed: _openPicker,
                 icon: const Icon(Icons.edit_location_alt, size: 18),
                 label: Text(pin == null ? 'Set destination' : 'Edit destination'),
               ),
