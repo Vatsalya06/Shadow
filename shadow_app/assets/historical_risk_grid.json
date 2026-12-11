@@ -1,8 +1,8 @@
 {
- "format_version": 1,
- "purpose": "Offline safety heatmap from REAL NCRB district-level data (2014). State-level reference cells; time-invariant historical risk.",
- "generated": "2026-09-07",
- "source": "NCRB Crime in India 2014 (district-level) via github.com/navneet-nmk",
+ "format_version": 2,
+ "purpose": "Offline safety heatmap from REAL NCRB district-level data (2017-2022). State-level reference cells; time-invariant historical risk.",
+ "generated": "2026-09-08",
+ "source": "NCRB Crime in India 2017-2022 district-level IPC+SLL (India Data Portal mirror)",
  "levels": [
   "Low",
   "Medium",
@@ -10,311 +10,345 @@
   "Critical"
  ],
  "cells": {
-  "10.57_72.64": {
-   "state": "Lakshadweep",
-   "lat": 10.5668,
-   "lon": 72.641,
-   "districts": 1,
-   "total_incidents": 121,
-   "historical_risk_score": 5.7004,
-   "risk_level": "Low"
-  },
   "11.62_92.73": {
    "state": "Andaman and Nicobar Islands",
    "lat": 11.6234,
    "lon": 92.7265,
    "districts": 3,
-   "total_incidents": 1053,
-   "historical_risk_score": 6.7497,
+   "years": 6,
+   "total_incidents": 16210,
+   "historical_risk_score": 10.5357,
    "risk_level": "Low"
-  },
-  "11.94_79.81": {
-   "state": "Puducherry",
-   "lat": 11.9416,
-   "lon": 79.8083,
-   "districts": 2,
-   "total_incidents": 4504,
-   "historical_risk_score": 8.4138,
-   "risk_level": "Medium"
-  },
-  "12.97_77.59": {
-   "state": "Karnataka",
-   "lat": 12.9716,
-   "lon": 77.5946,
-   "districts": 36,
-   "total_incidents": 192457,
-   "historical_risk_score": 9.255,
-   "risk_level": "High"
-  },
-  "13.08_80.27": {
-   "state": "Tamil Nadu",
-   "lat": 13.0827,
-   "lon": 80.2707,
-   "districts": 41,
-   "total_incidents": 234078,
-   "historical_risk_score": 9.3772,
-   "risk_level": "High"
-  },
-  "15.49_73.83": {
-   "state": "Goa",
-   "lat": 15.4909,
-   "lon": 73.8278,
-   "districts": 3,
-   "total_incidents": 7107,
-   "historical_risk_score": 8.5984,
-   "risk_level": "Medium"
   },
   "16.51_80.65": {
    "state": "Andhra Pradesh",
    "lat": 16.5062,
    "lon": 80.648,
-   "districts": 20,
-   "total_incidents": 154547,
-   "historical_risk_score": 9.7821,
-   "risk_level": "Critical"
-  },
-  "17.39_78.49": {
-   "state": "Telangana",
-   "lat": 17.385,
-   "lon": 78.4867,
-   "districts": 13,
-   "total_incidents": 143135,
-   "historical_risk_score": 10.0833,
-   "risk_level": "Critical"
-  },
-  "19.08_72.88": {
-   "state": "Maharashtra",
-   "lat": 19.076,
-   "lon": 72.8777,
-   "districts": 46,
-   "total_incidents": 375748,
-   "historical_risk_score": 9.6859,
-   "risk_level": "Critical"
-  },
-  "20.18_73.02": {
-   "state": "Dadra and Nagar Haveli",
-   "lat": 20.1809,
-   "lon": 73.0169,
-   "districts": 1,
-   "total_incidents": 443,
-   "historical_risk_score": 7.0876,
-   "risk_level": "Low"
-  },
-  "20.30_85.82": {
-   "state": "Odisha",
-   "lat": 20.2961,
-   "lon": 85.8245,
-   "districts": 36,
-   "total_incidents": 113346,
-   "historical_risk_score": 8.9186,
-   "risk_level": "Medium"
-  },
-  "20.40_72.83": {
-   "state": "Daman and Diu",
-   "lat": 20.3974,
-   "lon": 72.8328,
-   "districts": 2,
-   "total_incidents": 338,
-   "historical_risk_score": 6.081,
-   "risk_level": "Low"
-  },
-  "21.25_81.63": {
-   "state": "Chhattisgarh",
-   "lat": 21.2514,
-   "lon": 81.6296,
-   "districts": 28,
-   "total_incidents": 83428,
-   "historical_risk_score": 8.7367,
-   "risk_level": "Medium"
-  },
-  "22.57_88.36": {
-   "state": "West Bengal",
-   "lat": 22.5726,
-   "lon": 88.3639,
    "districts": 30,
-   "total_incidents": 267306,
-   "historical_risk_score": 9.7639,
-   "risk_level": "Critical"
-  },
-  "23.22_72.64": {
-   "state": "Gujarat",
-   "lat": 23.2156,
-   "lon": 72.6369,
-   "districts": 41,
-   "total_incidents": 168572,
-   "historical_risk_score": 9.0249,
+   "years": 6,
+   "total_incidents": 1094044,
+   "historical_risk_score": 14.8624,
    "risk_level": "High"
   },
-  "23.26_77.41": {
-   "state": "Madhya Pradesh",
-   "lat": 23.2599,
-   "lon": 77.4126,
-   "districts": 54,
-   "total_incidents": 364832,
-   "historical_risk_score": 9.5658,
-   "risk_level": "Critical"
-  },
-  "23.34_85.31": {
-   "state": "Jharkhand",
-   "lat": 23.3441,
-   "lon": 85.3096,
-   "districts": 26,
-   "total_incidents": 63138,
-   "historical_risk_score": 8.6079,
-   "risk_level": "Medium"
-  },
-  "23.73_92.72": {
-   "state": "Mizoram",
-   "lat": 23.7271,
-   "lon": 92.7176,
-   "districts": 9,
-   "total_incidents": 4024,
-   "historical_risk_score": 6.9166,
-   "risk_level": "Low"
-  },
-  "23.83_91.29": {
-   "state": "Tripura",
-   "lat": 23.8315,
-   "lon": 91.2868,
-   "districts": 9,
-   "total_incidents": 8709,
-   "historical_risk_score": 9.0579,
-   "risk_level": "High"
-  },
-  "24.82_93.94": {
-   "state": "Manipur",
-   "lat": 24.817,
-   "lon": 93.9368,
-   "districts": 9,
-   "total_incidents": 5647,
-   "historical_risk_score": 7.0854,
-   "risk_level": "Low"
-  },
-  "25.58_91.89": {
-   "state": "Meghalaya",
-   "lat": 25.5788,
-   "lon": 91.8933,
-   "districts": 11,
-   "total_incidents": 5673,
-   "historical_risk_score": 7.0571,
-   "risk_level": "Low"
-  },
-  "25.59_85.14": {
-   "state": "Bihar",
-   "lat": 25.5941,
-   "lon": 85.1376,
-   "districts": 45,
-   "total_incidents": 251148,
-   "historical_risk_score": 9.3002,
-   "risk_level": "High"
-  },
-  "25.68_94.11": {
-   "state": "Nagaland",
-   "lat": 25.6751,
-   "lon": 94.1086,
-   "districts": 11,
-   "total_incidents": 1818,
-   "historical_risk_score": 5.9547,
+  "27.08_93.61": {
+   "state": "Arunachal Pradesh",
+   "lat": 27.0844,
+   "lon": 93.6057,
+   "districts": 25,
+   "years": 6,
+   "total_incidents": 16743,
+   "historical_risk_score": 10.787,
    "risk_level": "Low"
   },
   "26.14_91.79": {
    "state": "Assam",
    "lat": 26.1408,
    "lon": 91.7903,
-   "districts": 28,
-   "total_incidents": 136659,
-   "historical_risk_score": 9.2949,
+   "districts": 35,
+   "years": 6,
+   "total_incidents": 687103,
+   "historical_risk_score": 14.4863,
    "risk_level": "High"
   },
-  "26.85_80.95": {
-   "state": "Uttar Pradesh",
-   "lat": 26.8467,
-   "lon": 80.9462,
-   "districts": 76,
-   "total_incidents": 356245,
-   "historical_risk_score": 9.2594,
-   "risk_level": "High"
-  },
-  "26.91_75.79": {
-   "state": "Rajasthan",
-   "lat": 26.9124,
-   "lon": 75.7873,
-   "districts": 42,
-   "total_incidents": 276527,
-   "historical_risk_score": 9.6362,
+  "25.59_85.14": {
+   "state": "Bihar",
+   "lat": 25.5941,
+   "lon": 85.1376,
+   "districts": 38,
+   "years": 6,
+   "total_incidents": 1655409,
+   "historical_risk_score": 15.3371,
    "risk_level": "Critical"
   },
-  "27.08_93.61": {
-   "state": "Arunachal Pradesh",
-   "lat": 27.0844,
-   "lon": 93.6057,
-   "districts": 19,
-   "total_incidents": 4380,
-   "historical_risk_score": 6.3502,
+  "30.73_76.78": {
+   "state": "Punjab",
+   "lat": 30.7333,
+   "lon": 76.7794,
+   "districts": 23,
+   "years": 6,
+   "total_incidents": 443927,
+   "historical_risk_score": 13.9845,
+   "risk_level": "High"
+  },
+  "21.25_81.63": {
+   "state": "Chhattisgarh",
+   "lat": 21.2514,
+   "lon": 81.6296,
+   "districts": 43,
+   "years": 6,
+   "total_incidents": 620181,
+   "historical_risk_score": 14.2614,
+   "risk_level": "High"
+  },
+  "20.18_73.02": {
+   "state": "Dadra and Nagar Haveli",
+   "lat": 20.1809,
+   "lon": 73.0169,
+   "districts": 3,
+   "years": 6,
+   "total_incidents": 4385,
+   "historical_risk_score": 9.4795,
    "risk_level": "Low"
-  },
-  "27.34_88.61": {
-   "state": "Sikkim",
-   "lat": 27.3389,
-   "lon": 88.6065,
-   "districts": 5,
-   "total_incidents": 1651,
-   "historical_risk_score": 10.9043,
-   "risk_level": "Critical"
   },
   "28.61_77.21": {
    "state": "Delhi",
    "lat": 28.6139,
    "lon": 77.209,
-   "districts": 18,
-   "total_incidents": 264801,
-   "historical_risk_score": 10.3149,
+   "districts": 12,
+   "years": 6,
+   "total_incidents": 1716356,
+   "historical_risk_score": 15.2073,
    "risk_level": "Critical"
   },
-  "30.32_78.03": {
-   "state": "Uttarakhand",
-   "lat": 30.3165,
-   "lon": 78.0322,
-   "districts": 13,
-   "total_incidents": 14151,
-   "historical_risk_score": 7.4079,
-   "risk_level": "Medium"
+  "15.49_73.83": {
+   "state": "Goa",
+   "lat": 15.4909,
+   "lon": 73.8278,
+   "districts": 2,
+   "years": 6,
+   "total_incidents": 22590,
+   "historical_risk_score": 11.0047,
+   "risk_level": "Low"
   },
-  "30.73_76.78": {
-   "state": "Haryana",
-   "lat": 30.7333,
-   "lon": 76.7794,
-   "districts": 52,
-   "total_incidents": 183416,
-   "historical_risk_score": 9.0291,
-   "risk_level": "High"
+  "23.22_72.64": {
+   "state": "Gujarat",
+   "lat": 23.2156,
+   "lon": 72.6369,
+   "districts": 33,
+   "years": 6,
+   "total_incidents": 3114519,
+   "historical_risk_score": 15.9294,
+   "risk_level": "Critical"
   },
   "31.10_77.17": {
    "state": "Himachal Pradesh",
    "lat": 31.1048,
    "lon": 77.1734,
-   "districts": 15,
-   "total_incidents": 19020,
-   "historical_risk_score": 8.2672,
+   "districts": 12,
+   "years": 6,
+   "total_incidents": 115830,
+   "historical_risk_score": 12.6039,
    "risk_level": "Medium"
   },
   "34.08_74.80": {
    "state": "Jammu and Kashmir",
    "lat": 34.0837,
    "lon": 74.7973,
-   "districts": 30,
-   "total_incidents": 32855,
-   "historical_risk_score": 7.787,
+   "districts": 22,
+   "years": 6,
+   "total_incidents": 168234,
+   "historical_risk_score": 13.045,
    "risk_level": "Medium"
+  },
+  "23.34_85.31": {
+   "state": "Jharkhand",
+   "lat": 23.3441,
+   "lon": 85.3096,
+   "districts": 24,
+   "years": 6,
+   "total_incidents": 359228,
+   "historical_risk_score": 13.832,
+   "risk_level": "Medium"
+  },
+  "12.97_77.59": {
+   "state": "Karnataka",
+   "lat": 12.9716,
+   "lon": 77.5946,
+   "districts": 30,
+   "years": 6,
+   "total_incidents": 1005689,
+   "historical_risk_score": 14.8541,
+   "risk_level": "High"
   },
   "8.52_76.94": {
    "state": "Kerala",
    "lat": 8.5241,
    "lon": 76.9366,
-   "districts": 21,
-   "total_incidents": 233784,
-   "historical_risk_score": 9.9665,
+   "districts": 14,
+   "years": 6,
+   "total_incidents": 3134192,
+   "historical_risk_score": 15.8384,
    "risk_level": "Critical"
+  },
+  "34.15_77.58": {
+   "state": "Ladakh",
+   "lat": 34.1526,
+   "lon": 77.5771,
+   "districts": 2,
+   "years": 6,
+   "total_incidents": 2281,
+   "historical_risk_score": 8.7453,
+   "risk_level": "Low"
+  },
+  "10.57_72.64": {
+   "state": "Lakshadweep",
+   "lat": 10.5668,
+   "lon": 72.641,
+   "districts": 1,
+   "years": 6,
+   "total_incidents": 709,
+   "historical_risk_score": 7.5433,
+   "risk_level": "Low"
+  },
+  "23.26_77.41": {
+   "state": "Madhya Pradesh",
+   "lat": 23.2599,
+   "lon": 77.4126,
+   "districts": 56,
+   "years": 6,
+   "total_incidents": 2573360,
+   "historical_risk_score": 15.6814,
+   "risk_level": "Critical"
+  },
+  "19.08_72.88": {
+   "state": "Maharashtra",
+   "lat": 19.076,
+   "lon": 72.8777,
+   "districts": 38,
+   "years": 6,
+   "total_incidents": 3129675,
+   "historical_risk_score": 15.9418,
+   "risk_level": "Critical"
+  },
+  "24.82_93.94": {
+   "state": "Manipur",
+   "lat": 24.817,
+   "lon": 93.9368,
+   "districts": 16,
+   "years": 6,
+   "total_incidents": 21745,
+   "historical_risk_score": 11.1126,
+   "risk_level": "Medium"
+  },
+  "25.58_91.89": {
+   "state": "Meghalaya",
+   "lat": 25.5788,
+   "lon": 91.8933,
+   "districts": 12,
+   "years": 6,
+   "total_incidents": 22128,
+   "historical_risk_score": 11.1154,
+   "risk_level": "Medium"
+  },
+  "23.73_92.72": {
+   "state": "Mizoram",
+   "lat": 23.7271,
+   "lon": 92.7176,
+   "districts": 13,
+   "years": 6,
+   "total_incidents": 17590,
+   "historical_risk_score": 10.8066,
+   "risk_level": "Low"
+  },
+  "25.68_94.11": {
+   "state": "Nagaland",
+   "lat": 25.6751,
+   "lon": 94.1086,
+   "districts": 11,
+   "years": 6,
+   "total_incidents": 9570,
+   "historical_risk_score": 10.2748,
+   "risk_level": "Low"
+  },
+  "20.30_85.82": {
+   "state": "Odisha",
+   "lat": 20.2961,
+   "lon": 85.8245,
+   "districts": 30,
+   "years": 6,
+   "total_incidents": 800624,
+   "historical_risk_score": 14.6301,
+   "risk_level": "High"
+  },
+  "11.94_79.81": {
+   "state": "Puducherry",
+   "lat": 11.9416,
+   "lon": 79.8083,
+   "districts": 2,
+   "years": 6,
+   "total_incidents": 29355,
+   "historical_risk_score": 11.2126,
+   "risk_level": "Medium"
+  },
+  "26.91_75.79": {
+   "state": "Rajasthan",
+   "lat": 26.9124,
+   "lon": 75.7873,
+   "districts": 35,
+   "years": 6,
+   "total_incidents": 1658244,
+   "historical_risk_score": 15.2771,
+   "risk_level": "Critical"
+  },
+  "27.34_88.61": {
+   "state": "Sikkim",
+   "lat": 27.3389,
+   "lon": 88.6065,
+   "districts": 6,
+   "years": 6,
+   "total_incidents": 4891,
+   "historical_risk_score": 9.6619,
+   "risk_level": "Low"
+  },
+  "13.08_80.27": {
+   "state": "Tamil Nadu",
+   "lat": 13.0827,
+   "lon": 80.2707,
+   "districts": 37,
+   "years": 6,
+   "total_incidents": 3983048,
+   "historical_risk_score": 16.0999,
+   "risk_level": "Critical"
+  },
+  "17.39_78.49": {
+   "state": "Telangana",
+   "lat": 17.385,
+   "lon": 78.4867,
+   "districts": 28,
+   "years": 6,
+   "total_incidents": 863452,
+   "historical_risk_score": 14.6873,
+   "risk_level": "High"
+  },
+  "23.83_91.29": {
+   "state": "Tripura",
+   "lat": 23.8315,
+   "lon": 91.2868,
+   "districts": 8,
+   "years": 6,
+   "total_incidents": 30277,
+   "historical_risk_score": 11.4313,
+   "risk_level": "Medium"
+  },
+  "26.85_80.95": {
+   "state": "Uttar Pradesh",
+   "lat": 26.8467,
+   "lon": 80.9462,
+   "districts": 81,
+   "years": 6,
+   "total_incidents": 3833499,
+   "historical_risk_score": 16.1196,
+   "risk_level": "Critical"
+  },
+  "30.32_78.03": {
+   "state": "Uttarakhand",
+   "lat": 30.3165,
+   "lon": 78.0322,
+   "districts": 14,
+   "years": 6,
+   "total_incidents": 218658,
+   "historical_risk_score": 13.2022,
+   "risk_level": "Medium"
+  },
+  "22.57_88.36": {
+   "state": "West Bengal",
+   "lat": 22.5726,
+   "lon": 88.3639,
+   "districts": 31,
+   "years": 6,
+   "total_incidents": 1116390,
+   "historical_risk_score": 14.9523,
+   "risk_level": "High"
   }
  }
 }

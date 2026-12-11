@@ -74,16 +74,34 @@ void main() {
     });
 
     test(
-      'falls back to a generic SOS line and omits location when missing',
+      'falls back to a generic SOS line when location is missing',
       () {
         final body = GuardianAlertService.buildMessage(
           message: '',
           latitude: null,
           longitude: null,
         );
+        expect(body, contains('SOS — I need help!'));
         expect(body, isNot(contains('maps.google.com')));
+        expect(body, contains('live location is unavailable'));
       },
     );
+
+    test('cloud-link message also carries location or an explicit fallback', () {
+      final withFix = GuardianAlertService.buildCloudLinkMessage(
+        link: 'https://example.com/v',
+        latitude: 28.6,
+        longitude: 77.2,
+      );
+      expect(withFix, contains('maps.google.com/?q=28.6,77.2'));
+
+      final noFix = GuardianAlertService.buildCloudLinkMessage(
+        link: 'https://example.com/v',
+        latitude: null,
+        longitude: null,
+      );
+      expect(noFix, contains('live location is unavailable'));
+    });
 
     test('normalizes phone numbers', () {
       expect(
@@ -315,9 +333,68 @@ void main() {
       await GuardianAlertService.instance.refreshPendingCount();
       expect(GuardianAlertService.instance.pendingOutboxCount, 1);
     });
+
+    test('gives up on a recording MMS after the retry limit', () async {
+      final db = DatabaseHelper.instance;
+      await db.insertOutboxItem(
+        AlertOutboxItem(
+          kind: 'video',
+          phone: '9876543210',
+          payload: '/tmp/too-big.mp4',
+          recipientName: 'Ma',
+          attempts: GuardianAlertService.maxRecordingSendAttempts,
+          createdAt: DateTime.now(),
+        ),
+      );
+
+      final remaining = await GuardianAlertService.instance.flushOutbox();
+      expect(remaining, 0);
+      expect(await db.getPendingOutboxCount(), 0);
+      expect(gateway.videos, isEmpty);
+    });
   });
 
   group('SosService integration', () {
+    test('refreshLocation updates the cached live fix without an SOS', () async {
+      SosService.instance.onSosActivated = null;
+      var latitude = 11.5;
+      var longitude = 76.9;
+      SosService.instance.locationProvider = () async => Position(
+        latitude: latitude,
+        longitude: longitude,
+        timestamp: DateTime.now(),
+        accuracy: 5,
+        altitude: 0,
+        altitudeAccuracy: 0,
+        heading: 0,
+        headingAccuracy: 0,
+        speed: 0,
+        speedAccuracy: 0,
+      );
+
+      await SosService.instance.activateSOS();
+      expect(SosService.instance.lastLatitude, 11.5);
+      expect(SosService.instance.lastLongitude, 76.9);
+
+      latitude = 12.25;
+      longitude = 77.75;
+      await SosService.instance.refreshLocation();
+      expect(SosService.instance.lastLatitude, 12.25);
+      expect(SosService.instance.lastLongitude, 77.75);
+    });
+
+    test('SOS still activates when the location provider throws', () async {
+      SosService.instance.onSosActivated = null;
+      SosService.instance.locationProvider =
+          () async => throw StateError('gps unavailable');
+
+      final ok = await SosService.instance.activateSOS();
+
+      expect(ok, isTrue);
+      expect(SosService.instance.phase, SosPhase.activated);
+      expect(SosService.instance.lastLatitude, isNull);
+    });
+
     test('activation invokes the guardian-alert hook with location', () async {
       final calls = <({String message, double? lat, double? lng})>[];
       SosService.instance.onSosActivated =
@@ -345,6 +422,42 @@ void main() {
       expect(calls.single.lng, 76.9);
       expect(calls.single.lat, isNotNull);
       expect(calls.single.lng, isNotNull);
+    });
+
+    test('voice SOS guardian SMS includes the activation location', () async {
+      await DatabaseHelper.instance.insertUser(
+        User(name: 'Mom', phone: '9876543210'),
+      );
+      SosService.instance.locationProvider = () async => Position(
+        latitude: 12.9716,
+        longitude: 77.5946,
+        timestamp: DateTime.now(),
+        accuracy: 5,
+        altitude: 0,
+        altitudeAccuracy: 0,
+        heading: 0,
+        headingAccuracy: 0,
+        speed: 0,
+        speedAccuracy: 0,
+      );
+      SosService.instance.onSosActivated =
+          ({required message, required latitude, required longitude}) =>
+              GuardianAlertService.instance.alert(
+        message: message,
+        latitude: latitude,
+        longitude: longitude,
+      );
+
+      await SosService.instance.activateSOS(
+        message: 'Voice SOS matched safe word',
+      );
+
+      expect(gateway.sms, hasLength(1));
+      expect(gateway.sms.single.$2, contains('Voice SOS matched safe word'));
+      expect(
+        gateway.sms.single.$2,
+        contains('https://maps.google.com/?q=12.9716,77.5946'),
+      );
     });
 
     test('a failing hook never breaks SOS activation', () async {

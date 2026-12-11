@@ -8,6 +8,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart' as ph;
 import 'package:record/record.dart';
 
+import '../../data/database/database_helper.dart';
+import '../../data/models/sos_log.dart';
+import 'recording_delivery_service.dart';
 import 'sos_service.dart';
 
 enum RecordingMedium { none, video, audio }
@@ -46,15 +49,35 @@ class RecordingService extends ChangeNotifier {
   // Auto-segmentation: every [segmentDuration] the live recording is
   // finalized (saved) and a fresh segment starts automatically, so long
   // recordings never get lost as one monolithic file.
-  static const Duration defaultSegmentDuration = Duration(minutes: 10);
+  // 5 minutes for every segment: at the recording bitrate a 10-minute
+  // segment can exceed the 50 MB cloud bucket file limit and never upload.
+  static const Duration defaultSegmentDuration = Duration(minutes: 5);
   Duration segmentDuration = defaultSegmentDuration;
+
+  /// First SOS segment duration so the cloud link SMS (2nd SMS) goes out after
+  /// 5 minutes of recording by default.
+  Duration firstLinkSegmentDuration = const Duration(minutes: 5);
+
+  /// Duration of the first segment when a quick-evidence SOS asks for the
+  /// video link as fast as possible (missed check-in / voice trigger).
+  Duration quickFirstSegmentDuration = const Duration(seconds: 15);
+  bool _quickFirstSegment = false;
+  Duration? _nextSegmentDurationOverride;
   Timer? _segmentTimer;
   int _segmentNumber = 1;
   DateTime? _segmentStartedAt;
   RecordingSegmentCapture? _lastCompletedSegment;
   bool _rollingOver = false;
-  bool _nativeRecordingActive = false;
   Future<void> Function(String savedPath)? onSegmentSaved;
+
+  // Native recorder mode (Phase 3): ShadowRecordingService records in a
+  // foreground service independent of this activity's lifecycle.
+  bool _nativeMode = false;
+  bool get nativeMode => _nativeMode;
+  Timer? _nativePollTimer;
+  String? _nativeDir;
+  Duration _nativeFirstDuration = const Duration(minutes: 5);
+  final Set<String> _deliveredNativePaths = {};
 
   RecordingMedium get medium => _medium;
   String? get recordingPath => _recordingPath;
@@ -119,7 +142,8 @@ class RecordingService extends ChangeNotifier {
     _recordingPath = null;
     _lastCompletedSegment = null;
     _rollingOver = false;
-    _nativeRecordingActive = false;
+    _quickFirstSegment = false;
+    _nextSegmentDurationOverride = null;
     _starting = false;
   }
 
@@ -145,6 +169,10 @@ class RecordingService extends ChangeNotifier {
         return false;
       }
 
+      if (await _tryStartNative()) {
+        return true;
+      }
+
       final startedVideo = await _tryStartVideo();
       if (!startedVideo) {
         final startedAudio = await _tryStartAudio();
@@ -163,10 +191,267 @@ class RecordingService extends ChangeNotifier {
     }
   }
 
+  Duration _takeFirstDuration() {
+    final quick = _quickFirstSegment;
+    _quickFirstSegment = false;
+    final override = _nextSegmentDurationOverride;
+    _nextSegmentDurationOverride = null;
+    return quick
+        ? quickFirstSegmentDuration
+        : (override ?? (_segmentNumber == 1
+            ? firstLinkSegmentDuration
+            : segmentDuration));
+  }
+
+  Future<bool> _tryStartNative() async {
+    if (debugSessionOverride) return false;
+    try {
+      final external = await getExternalStorageDirectory();
+      final dirPath = external != null
+          ? '${external.path}${Platform.pathSeparator}sos_recordings'
+          : '${(await getApplicationDocumentsDirectory()).path}'
+              '${Platform.pathSeparator}sos_recordings';
+      final dir = Directory(dirPath);
+      await dir.create(recursive: true);
+      // Fresh SOS: clear previous native segments (already delivered).
+      for (final entity in dir.listSync()) {
+        if (entity is File && entity.path.contains('segment_')) {
+          try {
+            entity.deleteSync();
+          } catch (_) {}
+        }
+      }
+      _deliveredNativePaths.clear();
+      _nativeFirstDuration = _takeFirstDuration();
+      final ok = await _serviceChannel.invokeMethod<bool>(
+        'startRecordingService',
+        {
+          'dir': dirPath,
+          'firstMs': _nativeFirstDuration.inMilliseconds,
+          'segmentMs': segmentDuration.inMilliseconds,
+        },
+      );
+      if (ok != true) return false;
+      // Give the native side a moment to open the camera and create the
+      // first (in-progress) segment file; otherwise fall back to Dart.
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      final hasSegment = dir.listSync().any(
+            (e) =>
+                e is File &&
+                (e.path.endsWith('.tmp.mp4') || e.path.endsWith('.mp4')),
+          );
+      if (!hasSegment) {
+        try {
+          await _serviceChannel.invokeMethod<bool>('stopRecordingService');
+        } catch (_) {}
+        return false;
+      }
+      _nativeMode = true;
+      _nativeDir = dirPath;
+      _medium = RecordingMedium.video;
+      _recordingPath = dirPath;
+      _segmentStartedAt = DateTime.now();
+      _startNativePoll();
+      notifyListeners();
+      return true;
+    } catch (_) {
+      _nativeMode = false;
+      return false;
+    }
+  }
+
+  void _startNativePoll() {
+    _nativePollTimer?.cancel();
+    _nativePollTimer = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => _scanNativeSegments(),
+    );
+  }
+
+  int _nativeSegmentNumber(String path) {
+    final match = RegExp(r'segment_(\d+)').firstMatch(path);
+    return match == null ? 1 : int.parse(match.group(1)!);
+  }
+
+  List<File> _nativeSegmentFiles() {
+    final dirPath = _nativeDir;
+    if (dirPath == null) return const [];
+    final dir = Directory(dirPath);
+    if (!dir.existsSync()) return const [];
+    final files = dir
+        .listSync()
+        .whereType<File>()
+        .where((f) => f.path.endsWith('.mp4') && !f.path.endsWith('.tmp.mp4'))
+        .toList()
+      ..sort((a, b) => a.path.compareTo(b.path));
+    return files;
+  }
+
+  Future<void> _scanNativeSegments() async {
+    if (!_nativeMode) return;
+    for (final file in _nativeSegmentFiles()) {
+      if (_deliveredNativePaths.contains(file.path)) continue;
+      _deliveredNativePaths.add(file.path);
+      final number = _nativeSegmentNumber(file.path);
+      final ended = await file.lastModified();
+      final duration =
+          number == 1 ? _nativeFirstDuration : segmentDuration;
+      _lastCompletedSegment = RecordingSegmentCapture(
+        path: file.path,
+        segmentNumber: number,
+        startedAt: ended.subtract(duration),
+        endedAt: ended,
+        medium: RecordingMedium.video,
+      );
+      try {
+        await onSegmentSaved?.call(file.path);
+      } catch (_) {}
+    }
+  }
+
+  /// Delivers native segment files left behind by a previous app session
+  /// (app was closed mid-SOS) against the still-activated SOS log in the DB.
+  Future<void> scanNativeSegmentsOnLaunch() async {
+    try {
+      final external = await getExternalStorageDirectory();
+      final dirPath = external != null
+          ? '${external.path}${Platform.pathSeparator}sos_recordings'
+          : null;
+      if (dirPath == null) return;
+      _nativeDir = dirPath;
+      final dir = Directory(dirPath);
+      if (!dir.existsSync()) return;
+      final logs = await DatabaseHelper.instance.getAllSosLogs();
+      SosLog? active;
+      for (final log in logs) {
+        if (log.status == SosStatus.activated) {
+          active = log;
+          break;
+        }
+      }
+      if (active?.id == null) return;
+      final existing = await DatabaseHelper.instance
+          .getRecordingSegmentsForSos(active!.id!);
+      final known = existing.map((s) => s.stagingPath).toSet();
+      final files = dir
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.mp4') && !f.path.endsWith('.tmp.mp4'))
+          .toList()
+        ..sort((a, b) => a.path.compareTo(b.path));
+      for (final file in files) {
+        if (known.contains(file.path)) {
+          _deliveredNativePaths.add(file.path);
+          continue;
+        }
+        final number = _nativeSegmentNumber(file.path);
+        final ended = await file.lastModified();
+        _deliveredNativePaths.add(file.path);
+        await RecordingDeliveryService.instance.deliverSegment(
+          file.path,
+          segmentNumber: number,
+          startedAt: ended.subtract(segmentDuration),
+          endedAt: ended,
+          allowCompleted: true,
+          sosLogIdOverride: active.id,
+        );
+      }
+    } catch (_) {}
+  }
+
+  /// Ensures recording is running for an active SOS — called when a phone
+  /// call ends and on app resume. Native mode keeps recording on its own;
+  /// Dart mode restarts here.
+  Future<void> ensureSosRecording() async {
+    if (SosService.instance.phase != SosPhase.activated) return;
+    if (_nativeMode || isRecording) return;
+    await startRecording();
+  }
+
+  Future<String?> _stopNativeRecording() async {
+    _nativePollTimer?.cancel();
+    _nativePollTimer = null;
+    _nativeMode = false;
+    try {
+      await _serviceChannel.invokeMethod<bool>('stopRecordingService');
+    } catch (_) {}
+    await Future<void>.delayed(const Duration(milliseconds: 800));
+    _medium = RecordingMedium.none;
+    final files = _nativeSegmentFiles();
+    if (files.isEmpty) {
+      _recordingPath = null;
+      notifyListeners();
+      return null;
+    }
+    // Deliver everything except the last file here; the caller (SOS
+    // completion) delivers the last segment itself.
+    for (final file in files.sublist(0, files.length - 1)) {
+      if (_deliveredNativePaths.contains(file.path)) continue;
+      _deliveredNativePaths.add(file.path);
+      final number = _nativeSegmentNumber(file.path);
+      final ended = await file.lastModified();
+      _lastCompletedSegment = RecordingSegmentCapture(
+        path: file.path,
+        segmentNumber: number,
+        startedAt: ended
+            .subtract(number == 1 ? _nativeFirstDuration : segmentDuration),
+        endedAt: ended,
+        medium: RecordingMedium.video,
+      );
+      try {
+        await onSegmentSaved?.call(file.path);
+      } catch (_) {}
+    }
+    final last = files.last;
+    final lastNumber = _nativeSegmentNumber(last.path);
+    final lastEnded = await last.lastModified();
+    _lastCompletedSegment = RecordingSegmentCapture(
+      path: last.path,
+      segmentNumber: lastNumber,
+      startedAt: lastEnded
+          .subtract(lastNumber == 1 ? _nativeFirstDuration : segmentDuration),
+      endedAt: lastEnded,
+      medium: RecordingMedium.video,
+    );
+    _recordingPath = last.path;
+    notifyListeners();
+    return last.path;
+  }
+
+  /// Asks the recorder to finalize a short first segment so the guardian
+  /// video link is sent within seconds. If a recording is already running the
+  /// current segment timer is shortened; otherwise the next
+  /// [startRecording] uses [quickFirstSegmentDuration] for its first segment.
+  void requestQuickFirstSegment() {
+    _quickFirstSegment = true;
+    if (isRecording) {
+      _armSegmentTimer();
+    }
+    notifyListeners();
+  }
+
+  /// Finalizes the first SOS segment after [duration] (default 5 minutes) so
+  /// the cloud link SMS is sent while the SOS continues recording.
+  void requestTimedFirstSegment({
+    Duration duration = const Duration(minutes: 5),
+  }) {
+    _nextSegmentDurationOverride = duration;
+    notifyListeners();
+  }
+
   void _armSegmentTimer() {
     _segmentTimer?.cancel();
-    _segmentTimer =
-        Timer(testSegmentDuration ?? segmentDuration, () {
+    final quick = _quickFirstSegment;
+    _quickFirstSegment = false;
+    final override = _nextSegmentDurationOverride;
+    _nextSegmentDurationOverride = null;
+    final duration = testSegmentDuration ??
+        (quick
+            ? quickFirstSegmentDuration
+            : (override ?? (_segmentNumber == 1
+                ? firstLinkSegmentDuration
+                : segmentDuration)));
+    _segmentTimer = Timer(duration, () {
       try {
         _rolloverSegment();
       } catch (_) {}
@@ -187,9 +472,13 @@ class RecordingService extends ChangeNotifier {
       if (savedPath != null && savedPath.isNotEmpty) {
         final callback = onSegmentSaved;
         if (callback != null) {
-          try {
-            await callback(savedPath);
-          } catch (_) {}
+          // Do not await delivery (gallery+upload+SMS can take minutes):
+          // the next segment must start recording immediately, with no gap.
+          // The capture metadata for this segment is already frozen in
+          // _lastCompletedSegment, and delivery runs concurrently.
+          unawaited(
+            callback(savedPath).catchError((_) {}),
+          );
         }
       }
 
@@ -259,6 +548,7 @@ class RecordingService extends ChangeNotifier {
   }
 
   Future<String?> stopRecording() async {
+    if (_nativeMode) return _stopNativeRecording();
     if (!isRecording) return null;
 
     final completedNumber = _segmentNumber;
@@ -359,6 +649,34 @@ class RecordingService extends ChangeNotifier {
   }
 
   Future<void> cancelRecording() async {
+    if (_nativeMode) {
+      _nativePollTimer?.cancel();
+      _nativePollTimer = null;
+      _nativeMode = false;
+      _segmentTimer?.cancel();
+      try {
+        await _serviceChannel.invokeMethod<bool>('stopRecordingService');
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      final dirPath = _nativeDir;
+      if (dirPath != null) {
+        final dir = Directory(dirPath);
+        if (dir.existsSync()) {
+          for (final entity in dir.listSync()) {
+            if (entity is File && entity.path.contains('segment_')) {
+              try {
+                entity.deleteSync();
+              } catch (_) {}
+            }
+          }
+        }
+      }
+      _medium = RecordingMedium.none;
+      _recordingPath = null;
+      _segmentStartedAt = null;
+      notifyListeners();
+      return;
+    }
     if (!isRecording) return;
     _segmentTimer?.cancel();
     _segmentTimer = null;
@@ -382,14 +700,12 @@ class RecordingService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The native recorder service is started/stopped explicitly by the
+  /// native-mode paths above; the old Dart-mode shell toggles must not
+  /// start it while the Dart camera owns the device.
   Future<void> _setNativeRecordingActive(bool active) async {
-    if (active == _nativeRecordingActive) return;
-    try {
-      await _serviceChannel.invokeMethod(
-        active ? 'startRecordingService' : 'stopRecordingService',
-      );
-      _nativeRecordingActive = active;
-    } catch (_) {}
+    // No-op: see note above — native mode manages its service explicitly,
+    // and Dart fallback must not start the competing native recorder.
   }
 
   Future<void> _disposeVideoController() async {

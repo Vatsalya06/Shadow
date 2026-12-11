@@ -84,7 +84,11 @@ class _RiskCell {
 /// `cached_risk_data` table (teammates can push points through
 /// `upsertManyCachedRiskData`).
 class RiskDataStore {
-  String assetPath = 'assets/risk/risk_data.json';
+  /// Bundled IDW interpolator asset (see pubspec `assets:`). This is the
+  /// same file the map screen ingests, so the background monitor and the
+  /// standalone route scorer load the updated risk grid in-app even before
+  /// the map tab is opened.
+  String assetPath = 'assets/risk_interpolator.json';
 
   bool _loaded = false;
   bool _hasInterpolator = false;
@@ -111,8 +115,8 @@ class RiskDataStore {
     _loaded = true;
   }
 
-  /// Reads the optional bundled `assets/risk/risk_data.json`. A missing or
-  /// unregistered file is silently ignored (the DB cache still works).
+  /// Reads the optional bundled `assets/risk_interpolator.json`. A missing
+  /// or unregistered file is silently ignored (the DB cache still works).
   Future<void> loadAsset() async {
     try {
       final raw = await rootBundle.loadString(assetPath);

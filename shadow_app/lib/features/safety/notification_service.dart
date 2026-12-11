@@ -160,6 +160,31 @@ Future<void> showWarning() async {
     );
   }
 
+  Future<void> showCloudStorageFull() async {
+    final androidDetails = AndroidNotificationDetails(
+      'shadow_cloud',
+      'Cloud backup',
+      channelDescription: 'Cloud backup status and storage alerts',
+      importance: Importance.max,
+      priority: Priority.high,
+      category: AndroidNotificationCategory.status,
+      color: Color(0xFFD32F2F),
+      playSound: true,
+      enableVibration: true,
+      styleInformation: BigTextStyleInformation(
+        'Supabase cloud storage is full. Delete old recordings in your bucket to resume automatic SOS uploads and guardian links.',
+      ),
+    );
+    final details = NotificationDetails(android: androidDetails);
+    await _plugin.show(
+      4,
+      'SHADOW cloud storage full',
+      'Tap to view stored cloud recordings and delete some to free storage.',
+      details,
+      payload: 'cloud_storage_full',
+    );
+  }
+
   Future<void> cancelAll() async {
     await _plugin.cancelAll();
   }
@@ -173,19 +198,47 @@ Future<void> showWarning() async {
   static String fakeCallPayload(int notificationId, String callerName) =>
       'fake_call:$notificationId:$callerName';
 
+  /// Whether exact alarms are currently granted (Android 12+).
+  Future<bool> canScheduleExact() async {
+    try {
+      final android = _plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      return await android?.canScheduleExactNotifications() ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Opens the system exact-alarm settings page (returns null if the
+  /// platform/plugin cannot handle the request).
+  Future<bool?> requestExactAlarms() async {
+    try {
+      final android = _plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      return await android?.requestExactAlarmsPermission();
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> scheduleFakeCall({
     required int id,
     required String callerName,
     required DateTime fireAt,
     bool repeatDaily = false,
   }) async {
+    // Exact alarms fire on time; inexact ones can be batched/delayed by
+    // minutes under Doze, which read as "scheduling is broken".
+    final exact = await canScheduleExact();
     await _plugin.zonedSchedule(
       id,
       'Incoming call',
       '$callerName is calling…',
       tz.TZDateTime.from(fireAt, tz.local),
       _fakeCallDetails,
-      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      androidScheduleMode: exact
+          ? AndroidScheduleMode.exactAllowWhileIdle
+          : AndroidScheduleMode.inexactAllowWhileIdle,
       matchDateTimeComponents: repeatDaily ? DateTimeComponents.time : null,
       payload: fakeCallPayload(id, callerName),
     );

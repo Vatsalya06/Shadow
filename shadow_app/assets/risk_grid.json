@@ -1,7 +1,7 @@
 {
  "format_version": 1,
  "purpose": "Offline time-aware crime-risk lookup for SHADOW journeys (usable when TFLite inference unavailable).",
- "generated": "2026-09-07",
+ "generated": "2026-09-08",
  "model": "LogisticRegression (champion, sklearn)",
  "classes": [
   "Critical",

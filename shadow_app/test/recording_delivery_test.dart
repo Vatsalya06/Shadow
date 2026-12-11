@@ -15,7 +15,9 @@ import 'package:shadow_safety/features/sos/sos_service.dart';
 class _FakeCloud implements CloudStorageService {
   bool configured = true;
   bool failUpload = false;
+  bool storageFull = false;
   final uploaded = <String>[];
+  final deleted = <String>[];
   String linkFor(String objectKey) => 'https://cdn.shadow.test/$objectKey';
 
   @override
@@ -28,7 +30,11 @@ class _FakeCloud implements CloudStorageService {
     required String mimeType,
   }) async {
     if (failUpload) {
-      return const CloudUploadResult(ok: false, error: 'offline');
+      return CloudUploadResult(
+        ok: false,
+        error: storageFull ? 'Cloud storage is full' : 'offline',
+        storageFull: storageFull,
+      );
     }
     uploaded.add(objectKey);
     return CloudUploadResult(
@@ -45,11 +51,27 @@ class _FakeCloud implements CloudStorageService {
   }) async {
     return linkFor(objectKey);
   }
+
+  @override
+  Future<bool> deleteObject(String objectKey) async {
+    deleted.add(objectKey);
+    return true;
+  }
+
+  @override
+  Future<List<CloudObjectInfo>> listObjects(String prefix) async {
+    return [
+      for (final key in uploaded.where((k) => k.startsWith(prefix)))
+        CloudObjectInfo(key: key, sizeBytes: 1024),
+    ];
+  }
 }
 
 class _FakeGateway implements GuardianAlertGateway {
   final messages = <String>[];
+  final videos = <String>[];
   bool fail = false;
+  bool failRecording = false;
 
   @override
   Future<bool> sendSms(String phone, String message) async {
@@ -59,7 +81,11 @@ class _FakeGateway implements GuardianAlertGateway {
   }
 
   @override
-  Future<bool> sendRecording(String phone, String path) async => true;
+  Future<bool> sendRecording(String phone, String path) async {
+    if (failRecording) return false;
+    videos.add(path);
+    return true;
+  }
 
   @override
   Future<bool> dial(String phone) async => true;
@@ -128,6 +154,8 @@ void main() {
     expect(cloud.uploaded, hasLength(1));
     expect(gateway.messages, hasLength(1));
     expect(gateway.messages.single, contains('cdn.shadow.test'));
+    expect(gateway.videos, [file.path],
+        reason: 'the recording itself is also sent to guardians');
     expect(file.existsSync(), isFalse,
         reason: 'staging file is removed once gallery + cloud + SMS succeed');
 
@@ -179,10 +207,34 @@ void main() {
     );
 
     expect(segment!.uploadStatus, RecordingSegment.uploadFailed);
-    expect(segment.lastError, contains('not configured'));
+    expect(segment.lastError, contains('not set up'));
     expect(cloud.uploaded, isEmpty);
     expect(gateway.messages, isEmpty);
+    expect(gateway.videos, [file.path],
+        reason: 'the clip is still delivered by MMS without cloud storage');
     expect(file.existsSync(), isTrue);
+  });
+
+  test('keeps the staging file while a recording MMS is queued', () async {
+    gateway.failRecording = true;
+    final file = File('${tempDir.path}${Platform.pathSeparator}seg1.mp4')
+      ..writeAsBytesSync(List<int>.filled(16, 5));
+
+    final segment = await RecordingDeliveryService.instance.deliverSegment(
+      file.path,
+      segmentNumber: 1,
+    );
+
+    expect(segment!.uploaded, isTrue);
+    expect(segment.notified, isTrue);
+    expect(gateway.videos, isEmpty);
+    expect(file.existsSync(), isTrue,
+        reason: 'queued MMS still needs the file to attach');
+    expect(await DatabaseHelper.instance.getPendingOutboxCount(), 1);
+
+    gateway.failRecording = false;
+    await GuardianAlertService.instance.flushOutbox();
+    expect(await DatabaseHelper.instance.getPendingOutboxCount(), 0);
   });
 
   test('delivers the final segment after SOS is completed', () async {

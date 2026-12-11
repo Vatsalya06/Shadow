@@ -47,6 +47,7 @@ class FakeCallSchedule {
     bool? enabled,
     DateTime? createdAt,
     DateTime? lastTriggeredAt,
+    bool clearLastTriggered = false,
   }) {
     return FakeCallSchedule(
       id: id ?? this.id,
@@ -57,7 +58,8 @@ class FakeCallSchedule {
       intervalMinutes: intervalMinutes ?? this.intervalMinutes,
       enabled: enabled ?? this.enabled,
       createdAt: createdAt ?? this.createdAt,
-      lastTriggeredAt: lastTriggeredAt ?? this.lastTriggeredAt,
+      lastTriggeredAt:
+          clearLastTriggered ? null : (lastTriggeredAt ?? this.lastTriggeredAt),
     );
   }
 

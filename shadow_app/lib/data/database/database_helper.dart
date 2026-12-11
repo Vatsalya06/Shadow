@@ -647,6 +647,13 @@ class DatabaseHelper {
     return db.delete(tableAlertOutbox, where: 'id = ?', whereArgs: [id]);
   }
 
+  /// One-time cleanup for the removed email-recordings feature: queued
+  /// email outbox rows can never be delivered anymore.
+  Future<int> purgeEmailOutbox() async {
+    final db = await database;
+    return db.delete(tableAlertOutbox, where: "kind = 'email'");
+  }
+
   // ==============================
   // RECORDING SEGMENTS (gallery + cloud delivery)
   // ==============================
@@ -703,6 +710,19 @@ class DatabaseHelper {
       orderBy: 'segment_number ASC, id ASC',
     );
     return rows.map((m) => RecordingSegment.fromMap(m)).toList();
+  }
+
+  Future<RecordingSegment?> getRecordingSegmentByObjectKey(
+      String objectKey) async {
+    final db = await database;
+    final rows = await db.query(
+      tableRecordingSegments,
+      where: 'cloud_object_key = ?',
+      whereArgs: [objectKey],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return RecordingSegment.fromMap(rows.first);
   }
 
   Future<int> deleteRecordingSegment(int id) async {

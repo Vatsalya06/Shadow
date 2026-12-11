@@ -41,10 +41,13 @@ void main() {
     await RecordingService.instance.resetSessionForTest();
     RecordingService.instance.debugSessionOverride = false;
     RecordingService.instance.testSegmentDuration = null;
+    RecordingService.instance.quickFirstSegmentDuration =
+        const Duration(seconds: 15);
     RecordingService.instance.onSegmentSaved = null;
     await DatabaseHelper.instance.deleteDatabase();
     SosService.instance.reset();
     SosService.instance.onActivateAutoRecord = null;
+    SosService.instance.onRequestQuickEvidence = null;
     SosService.instance.onCompleteStopRecord = null;
     SosService.instance.onCancelDiscardRecord = null;
   });
@@ -110,6 +113,28 @@ void main() {
       expect(SosService.instance.phase, SosPhase.activated);
       expect(failRecords, 1);
     });
+
+    test('quickEvidence requests a short first segment before recording',
+        () async {
+      final order = <String>[];
+      SosService.instance.locationProvider = () async => null;
+      SosService.instance.onRequestQuickEvidence = () async =>
+          order.add('quick');
+      SosService.instance.onActivateAutoRecord = () async =>
+          order.add('record');
+
+      await SosService.instance.activateSOS(quickEvidence: true);
+      expect(order, ['quick', 'record']);
+    });
+
+    test('quickEvidence is skipped for a normal SOS', () async {
+      var quick = 0;
+      SosService.instance.locationProvider = () async => null;
+      SosService.instance.onRequestQuickEvidence = () async => quick++;
+
+      await SosService.instance.activateSOS();
+      expect(quick, 0);
+    });
   });
 
   group('Camera preference toggle', () {
@@ -126,6 +151,22 @@ void main() {
   });
 
   group('Auto-segmentation rollover', () {
+    test('quick first segment finalizes in seconds for a fast video link',
+        () async {
+      final service = RecordingService.instance;
+      service.debugSessionOverride = true;
+      service.quickFirstSegmentDuration = const Duration(milliseconds: 60);
+      final savedPaths = <String>[];
+      service.onSegmentSaved = (path) async => savedPaths.add(path);
+
+      service.requestQuickFirstSegment();
+      await service.startRecording();
+
+      await _until(() => savedPaths.isNotEmpty);
+      expect(savedPaths, hasLength(1),
+          reason: 'the short first segment must roll over quickly');
+    });
+
     test('saves the segment, notifies, and restarts a fresh one while SOS '
         'is active', () async {
       final service = RecordingService.instance;

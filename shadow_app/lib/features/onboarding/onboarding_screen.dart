@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../app/routes.dart';
 import '../../app/theme.dart';
+import '../../core/auth/auth_controller.dart';
 import '../../core/session/session_controller.dart';
 import '../../core/widgets/primary_button.dart';
 import '../home/home_screen.dart';
@@ -67,7 +69,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   Future<void> _finish() async {
     await ref.read(sessionControllerProvider.notifier).completeOnboarding();
     if (!mounted) return;
-    context.go(HomeScreen.route);
+    final auth = ref.read(authControllerProvider);
+    context.go(auth.enabled ? HomeScreen.route : AppRoutes.lockSetup);
   }
 
   void _next() {

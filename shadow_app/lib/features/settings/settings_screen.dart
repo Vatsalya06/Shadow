@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../app/routes.dart';
 import '../../app/theme.dart';
+import '../../core/auth/auth_controller.dart';
+import '../../core/auth/auth_service.dart';
 import '../../core/session/session_controller.dart';
 import '../../core/session/session_service.dart';
 import '../../core/widgets/shell_app_bar.dart';
@@ -28,6 +31,151 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _autoStartTravelMode = service.autoStartTravelMode;
   }
 
+  Future<void> _showSosPasswordsDialog() async {
+    final auth = AuthService.instance;
+    final currentController = TextEditingController();
+    final safeController = TextEditingController();
+    final duressController = TextEditingController();
+    String? error;
+    var obscureSafe = true;
+    var obscureDuress = true;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('SOS stop passwords'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Safe password: really stops an SOS. '
+                  'Duress password: shows a fake "SOS off" screen while SOS '
+                  'keeps recording secretly in the background. '
+                  'On that fake screen, tap the green shield three times to '
+                  'reopen the password pad. '
+                  'Memorise both — there is no recovery.',
+                ),
+                const SizedBox(height: 12),
+                if (auth.sosSafeSet)
+                  TextField(
+                    controller: currentController,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Current safe password',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                if (auth.sosSafeSet) const SizedBox(height: 12),
+                TextField(
+                  controller: safeController,
+                  obscureText: obscureSafe,
+                  decoration: InputDecoration(
+                    labelText: auth.sosSafeSet
+                        ? 'New safe password'
+                        : 'Safe password (4+ characters)',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      tooltip: obscureSafe ? 'Show password' : 'Hide password',
+                      icon: Icon(
+                        obscureSafe
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                      ),
+                      onPressed: () =>
+                          setDialogState(() => obscureSafe = !obscureSafe),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: duressController,
+                  obscureText: obscureDuress,
+                  decoration: InputDecoration(
+                    labelText: 'Duress password (different from safe)',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      tooltip: obscureDuress
+                          ? 'Show password'
+                          : 'Hide password',
+                      icon: Icon(
+                        obscureDuress
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                      ),
+                      onPressed: () =>
+                          setDialogState(() => obscureDuress = !obscureDuress),
+                    ),
+                  ),
+                ),
+                if (error != null) ...[
+                  const SizedBox(height: 8),
+                  Text(error!, style: TextStyle(color: Colors.red.shade700)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                final navigator = Navigator.of(context);
+                final current = auth.sosSafeSet ? currentController.text : null;
+                if (auth.sosSafeSet &&
+                    !await auth.verifySosSafe(current ?? '')) {
+                  setDialogState(
+                    () => error = 'Current safe password is wrong.',
+                  );
+                  return;
+                }
+                final safeOk = await auth.setSosSafePassword(
+                  safeController.text,
+                  currentSafe: current,
+                );
+                if (!safeOk) {
+                  setDialogState(
+                    () => error = 'Safe password needs 4+ characters.',
+                  );
+                  return;
+                }
+                final duressOk = await auth.setSosDuressPassword(
+                  duressController.text,
+                  currentSafe: safeController.text,
+                );
+                if (!duressOk) {
+                  setDialogState(
+                    () => error = 'Duress password must be 4+ characters and differ from the safe password.',
+                  );
+                  return;
+                }
+                navigator.pop(true);
+              },
+              child: const Text('Save passwords'),
+            ),
+          ],
+        ),
+      ),
+    );
+    // Dispose only after the dialog's exit animation has finished building
+    // the TextFields — disposing synchronously here crashes the app with
+    // "TextEditingController was used after being disposed".
+    Future.delayed(const Duration(milliseconds: 300), () {
+      currentController.dispose();
+      safeController.dispose();
+      duressController.dispose();
+    });
+    if (saved == true && mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('SOS stop passwords saved.')),
+      );
+    }
+  }
+
   Future<void> _resetApp() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -50,6 +198,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
+    await AuthService.instance.disable();
+    ref.read(authControllerProvider.notifier).refresh();
     await ref.read(sessionControllerProvider.notifier).resetOnboarding();
     if (!mounted) return;
     context.go('/onboarding');
@@ -59,6 +209,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Widget build(BuildContext context) {
     final themeMode = ref.watch(themeModeControllerProvider);
     final isDark = themeMode == ThemeMode.dark;
+    final auth = ref.watch(authControllerProvider);
     final scheme = Theme.of(context).colorScheme;
 
     return Scaffold(
@@ -131,6 +282,81 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ),
             const SizedBox(height: AppSpacing.lg),
+            const _SettingsSectionTitle('Security'),
+            Card(
+              child: Column(
+                children: [
+                  ListTile(
+                    leading: Icon(
+                      auth.enabled
+                          ? Icons.lock_rounded
+                          : Icons.lock_open_outlined,
+                    ),
+                    title: Text('App lock', style: AppTypography.titleSmall),
+                    subtitle: Text(
+                      auth.enabled
+                          ? 'PIN or password on${auth.biometricEnabled ? ' · fingerprint enabled' : ''}'
+                          : 'Protect SHADOW with a PIN, password or fingerprint',
+                      style: AppTypography.bodySmall,
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => context.push(AppRoutes.lockSetup),
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.password_outlined),
+                    title: Text(
+                      'SOS stop passwords',
+                      style: AppTypography.titleSmall,
+                    ),
+                    subtitle: Text(
+                      AuthService.instance.sosPasswordsSet
+                          ? 'Safe + duress passwords set'
+                          : 'Set a safe password and a secret duress password for SOS stop',
+                      style: AppTypography.bodySmall,
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _showSosPasswordsDialog,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: AppSpacing.lg),
+            const _SettingsSectionTitle('Recordings'),
+            Card(
+              child: Column(
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.cloud_upload_outlined),
+                    title: Text(
+                      'Cloud backup',
+                      style: AppTypography.titleSmall,
+                    ),
+                    subtitle: Text(
+                      'Upload SOS audio/video and text guardians a private link',
+                      style: AppTypography.bodySmall,
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => context.push(AppRoutes.cloudBackup),
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.cloud_queue_outlined),
+                    title: Text(
+                      'Cloud recordings',
+                      style: AppTypography.titleSmall,
+                    ),
+                    subtitle: Text(
+                      'View and delete recordings stored in cloud backup',
+                      style: AppTypography.bodySmall,
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => context.push(AppRoutes.cloudRecordings),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: AppSpacing.lg),
             const _SettingsSectionTitle('About'),
             Card(
               child: Column(
@@ -138,7 +364,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   const ListTile(
                     leading: Icon(Icons.shield_rounded),
                     title: Text('SHADOW', style: AppTypography.titleSmall),
-                    subtitle: Text('Version 1.0.0', style: AppTypography.bodySmall),
+                    subtitle: Text(
+                      'Version 1.0.0',
+                      style: AppTypography.bodySmall,
+                    ),
                   ),
                   const Divider(height: 1),
                   ListTile(

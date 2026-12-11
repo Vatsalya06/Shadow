@@ -17,6 +17,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Fake-call full-screen notification (Android 14+ needs the explicit grant) -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Scheduled fake calls must fire on time (exact alarms, user-granted on Android 13+) -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Call-state changes so SOS recording re-asserts after a guardian call ends -->
+    <uses-permission android:name="android.permission.READ_BASIC_PHONE_STATE" />
     <!-- Offline SOS guardian alerts: SMS to contacts (runtime-granted) -->
     <uses-permission android:name="android.permission.SEND_SMS" />
     <!-- Offline SOS: auto-dial the first guardian (runtime-granted) -->
@@ -30,11 +35,14 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- App lock fingerprint unlock -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <application
         android:label="SHADOW"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round">
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -86,6 +94,28 @@
             android:foregroundServiceType="camera|microphone"
             android:stopWithTask="false"
             android:label="SHADOW SOS recording" />
+        <!-- Keeps the microphone available for background voice-SOS listening -->
+        <service
+            android:name=".ShadowVoiceService"
+            android:exported="false"
+            android:foregroundServiceType="microphone"
+            android:stopWithTask="false"
+            android:label="SHADOW voice SOS" />
+        <!-- flutter_local_notifications: required for zonedSchedule alarms to fire -->
+        <receiver
+            android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver"
+            android:exported="false" />
+        <!-- flutter_local_notifications: re-arms scheduled alarms after reboot -->
+        <receiver
+            android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.flashlight.action.DISPLAY_LIGHTS_OUT" />
+            </intent-filter>
+        </receiver>
         <!-- Restart monitoring after a reboot -->
         <receiver
             android:name=".ShadowBootReceiver"

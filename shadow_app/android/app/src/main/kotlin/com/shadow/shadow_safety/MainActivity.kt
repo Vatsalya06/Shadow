@@ -13,14 +13,17 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.telephony.SmsManager
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
+import java.util.concurrent.Executors
 import androidx.core.content.FileProvider
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
     private companion object {
         const val CHANNEL = "shadow/guardian_alert"
         const val DEVICE_CHANNEL = "shadow/device"
@@ -39,10 +42,56 @@ class MainActivity : FlutterActivity() {
     private var pendingDialPhone: String? = null
     private var pendingDialResult: MethodChannel.Result? = null
 
+    private var flutterEngineRef: FlutterEngine? = null
+    private var telephonyCallback: TelephonyCallback? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Keep the process + Dart monitoring alive while other apps are used.
         startMonitorServiceIfPermitted()
+        registerCallStateCallback()
+    }
+
+    /// Notifies Dart when a guardian call ends (either side hangs up) so SOS
+    /// recording can re-assert itself (e.g. audio path freed after the call).
+    private fun registerCallStateCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        try {
+            val manager = getSystemService(TelephonyManager::class.java) ?: return
+            telephonyCallback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                override fun onCallStateChanged(state: Int) {
+                    val method = when (state) {
+                        TelephonyManager.CALL_STATE_IDLE -> "onCallEnded"
+                        TelephonyManager.CALL_STATE_OFFHOOK -> "onCallStarted"
+                        else -> return
+                    }
+                    try {
+                        MethodChannel(
+                            flutterEngineRef?.dartExecutor?.binaryMessenger ?: return,
+                            SERVICE_CHANNEL,
+                        ).invokeMethod(method, null)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            manager.registerTelephonyCallback(
+                Executors.newSingleThreadExecutor(),
+                telephonyCallback!!,
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onDestroy() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && telephonyCallback != null) {
+                val manager = getSystemService(TelephonyManager::class.java)
+                manager?.unregisterTelephonyCallback(telephonyCallback!!)
+            }
+        } catch (_: Exception) {
+        }
+        telephonyCallback = null
+        super.onDestroy()
     }
 
     private fun startMonitorServiceIfPermitted() {
@@ -66,6 +115,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        flutterEngineRef = flutterEngine
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -131,8 +181,16 @@ class MainActivity : FlutterActivity() {
                 }
                 "startRecordingService" -> {
                     try {
-                        ShadowRecordingService.start(this)
-                        result.success(true)
+                        val dir = call.argument<String>("dir")
+                            ?: getExternalFilesDir(null)?.resolve("sos_recordings")?.absolutePath
+                            ?: filesDir.resolve("sos_recordings").absolutePath
+                        val firstMs = (call.argument<Number>("firstMs")?.toLong())
+                            ?: (5 * 60 * 1000L)
+                        val segmentMs = (call.argument<Number>("segmentMs")?.toLong())
+                            ?: (5 * 60 * 1000L)
+                        result.success(
+                            ShadowRecordingService.start(this, dir, firstMs, segmentMs)
+                        )
                     } catch (_: Exception) {
                         result.success(false)
                     }
@@ -140,6 +198,22 @@ class MainActivity : FlutterActivity() {
                 "stopRecordingService" -> {
                     try {
                         ShadowRecordingService.stop(this)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "startVoiceService" -> {
+                    try {
+                        ShadowVoiceService.start(this)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "stopVoiceService" -> {
+                    try {
+                        ShadowVoiceService.stop(this)
                         result.success(true)
                     } catch (_: Exception) {
                         result.success(false)

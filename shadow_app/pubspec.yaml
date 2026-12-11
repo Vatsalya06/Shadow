@@ -51,6 +51,9 @@ dependencies:
   flutter_map: ^8.3.2
   latlong2: ^0.10.1
   http: ^1.6.0
+  local_auth: ^3.0.2
+  crypto: ^3.0.8
+  video_player: ^2.14.1
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -83,6 +86,7 @@ flutter:
     - assets/labels.json
     - assets/feature_names.json
     - assets/shadow_risk_model.tflite
+    - assets/logo.png
 
   # To add assets to your application, add an assets section, like this:
   # assets:
@@ -114,3 +118,6 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+# Launcher/app icons are generated from assets/logo.png (1024x1024 master,
+# converted from the original JPEG) with tool/generate_app_icons.py.

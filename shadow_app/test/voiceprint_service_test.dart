@@ -48,8 +48,29 @@ void main() {
   /// A 10%-slower delivery of the same phrase (timing variation).
   VoiceCapture warpedSame() => cap(_resample(_phrase(0), 0.9));
 
-  /// Reversed phrase: different content from the safe word.
+  /// Reversed phrase: same sounds, different order.
   VoiceCapture foreignPhrase() => cap(_phrase(0).reversed.toList());
+
+  /// Unrelated broadband noise — never the safe word, whatever the speaker.
+  VoiceCapture noiseCapture() {
+    final rng = math.Random(7);
+    return cap(
+      List<double>.generate(16000, (_) => (rng.nextDouble() - 0.5) * 0.5),
+    );
+  }
+
+  /// The same phrase with low-level background noise added, as heard in a
+  /// noisy room. Each seed varies the noise so repetitions are not identical.
+  VoiceCapture noisySame(int noiseSeed) {
+    final rng = math.Random(noiseSeed);
+    final base = _phrase(0);
+    return cap(
+      List<double>.generate(
+        base.length,
+        (i) => base[i] + (rng.nextDouble() - 0.5) * 0.08,
+      ),
+    );
+  }
 
   group('enrollment', () {
     test('records the utterance, saves the wav and persists a fingerprint',
@@ -104,6 +125,67 @@ void main() {
       expect(service.lastMatched, isTrue, reason: 'score=$score');
     });
 
+    test('an unrelated phrase is rejected at the default sensitivity',
+        () async {
+      final service = VoiceprintService.instance;
+      service.inputFactory = () => FakeVoiceInput([cap(_phrase(0))]);
+      await service.enroll('activate shadow');
+      service.setSensitivity(0.7);
+
+      service.inputFactory = () => FakeVoiceInput([noiseCapture()]);
+      final score = await service.testMatch();
+
+      expect(service.lastMatched, isFalse,
+          reason: 'score=$score threshold=${service.threshold}');
+    });
+
+    test('the same phrase still matches with background noise added', () async {
+      final service = VoiceprintService.instance;
+      service.inputFactory = () => FakeVoiceInput([cap(_phrase(0))]);
+      await service.enroll('activate shadow');
+      service.setSensitivity(0.7);
+
+      service.inputFactory = () => FakeVoiceInput([noisySame(11)]);
+      final score = await service.testMatch();
+
+      expect(score, isNotNull);
+      expect(service.lastMatched, isTrue,
+          reason: 'score=$score threshold=${service.threshold}');
+    });
+
+    test('a different phrase scores farther than the safe word', () async {
+      final service = VoiceprintService.instance;
+      service.inputFactory = () => FakeVoiceInput([cap(_phrase(0))]);
+      await service.enroll('activate shadow');
+      service.setSensitivity(0.7);
+
+      service.inputFactory = () => FakeVoiceInput([cap(_phrase(0))]);
+      final same = await service.testMatch();
+
+      service.inputFactory = () => FakeVoiceInput([foreignPhrase()]);
+      final diff = await service.testMatch();
+
+      expect(same, isNotNull);
+      expect(diff, isNotNull);
+      expect(diff!, greaterThan(same!),
+          reason: 'same=$same diff=$diff');
+    });
+
+    test('identity distance is zero for the same profile and large for a '
+        'different one', () {
+      final d = VoiceprintService.identityDistance;
+      expect(
+        d([1, 2, 3], [0.5, 0.5, 0.5], [2, 4, 6], [1, 1, 1]),
+        closeTo(0, 1e-9),
+        reason: 'scaled copies of the same profile are the same identity',
+      );
+      expect(
+        d([1, 0, 0], [1, 0, 0], [0, 1, 0], [0, 1, 0]),
+        greaterThan(1.0),
+        reason: 'orthogonal profiles are different speakers',
+      );
+    });
+
     test('lastMatched is consistent with the threshold at any sensitivity',
         () async {
       final service = VoiceprintService.instance;
@@ -124,8 +206,24 @@ void main() {
   });
 
   group('listening for the safe word', () {
-    test('a single safe-word utterance fires the SOS and stops listening',
+    test('repetitions must land within 10 seconds', () {
+      expect(VoiceprintService.repetitionWindow, const Duration(seconds: 10));
+    });
+
+    test('microphone startup failure does not report listening as active',
         () async {
+      final service = VoiceprintService.instance;
+      service.inputFactory = () => FakeVoiceInput([cap(_phrase(0))]);
+      await service.enroll('activate shadow');
+
+      service.inputFactory = () => FailingVoiceInput();
+      await service.startListening();
+
+      expect(service.listening, isFalse);
+      expect(service.error, contains('Could not start listening'));
+    });
+
+    test('the safe word must be repeated 3 times before SOS fires', () async {
       final service = VoiceprintService.instance;
       service.inputFactory = () => FakeVoiceInput([cap(_phrase(0))]);
       await service.enroll('activate shadow');
@@ -136,10 +234,24 @@ void main() {
       await service.startListening();
       expect(service.listening, isTrue);
 
+      // First two repetitions only advance the count.
+      input.emit(warpedSame());
+      await service.flushCaptures();
+      expect(service.matchStreak, 1);
+      expect(SosService.instance.phase, isNot(SosPhase.activated));
+      expect(service.listening, isTrue);
+
+      input.emit(warpedSame());
+      await service.flushCaptures();
+      expect(service.matchStreak, 2);
+      expect(SosService.instance.phase, isNot(SosPhase.activated));
+      expect(service.listening, isTrue);
+
+      // Third repetition fires immediately and stops listening.
       input.emit(warpedSame());
       await service.flushCaptures();
       expect(service.listening, isFalse,
-          reason: 'one clear safe-word hear must fire and stop');
+          reason: '3 clear safe-word hears must fire and stop');
       expect(service.lastMatched, isTrue);
       expect(SosService.instance.phase, SosPhase.activated);
       expect(service.statusMessage, contains('activating SOS'));
@@ -150,6 +262,33 @@ void main() {
       expect(activities.first.detail, contains('activate shadow'));
     });
 
+    test('three noisy repetitions still fire the SOS', () async {
+      final service = VoiceprintService.instance;
+      service.inputFactory = () => FakeVoiceInput([cap(_phrase(0))]);
+      await service.enroll('activate shadow');
+      SosService.instance.locationProvider = () async => null;
+
+      final input = ControllableVoiceInput();
+      service.inputFactory = () => input;
+      await service.startListening();
+
+      input.emit(noisySame(21));
+      await service.flushCaptures();
+      expect(service.matchStreak, 1);
+      expect(SosService.instance.phase, isNot(SosPhase.activated));
+
+      input.emit(noisySame(22));
+      await service.flushCaptures();
+      expect(service.matchStreak, 2,
+          reason: 'noisy repetitions must still agree');
+      expect(SosService.instance.phase, isNot(SosPhase.activated));
+
+      input.emit(noisySame(23));
+      await service.flushCaptures();
+      expect(service.listening, isFalse);
+      expect(SosService.instance.phase, SosPhase.activated);
+    });
+
     test('an utterance outside the length band is ignored and never fires',
         () async {
       final service = VoiceprintService.instance;
@@ -157,7 +296,7 @@ void main() {
       await service.enroll('activate shadow');
       SosService.instance.locationProvider = () async => null;
 
-      // 30% length of the safe word -> below the 0.4x ratio guard, so it
+      // 30% length of the safe word -> below the 0.5x ratio guard, so it
       // cannot be scored and must be ignored (mumbled/rambling speech).
       service.inputFactory =
           () => FakeVoiceInput([cap(_resample(_phrase(0), 0.3))]);
@@ -215,6 +354,9 @@ class FakeVoiceInput implements VoiceInput {
   int _index = 0;
 
   @override
+  Future<void> start() async {}
+
+  @override
   Future<VoiceCapture?> captureOne() async {
     if (_index >= _queue.length) return null;
     return _queue[_index++];
@@ -242,12 +384,34 @@ class ControllableVoiceInput implements VoiceInput {
       StreamController<VoiceCapture>.broadcast(sync: true);
 
   @override
+  Future<void> start() async {}
+
+  @override
   Future<VoiceCapture?> captureOne() async => null;
 
   @override
   Stream<VoiceCapture> utterances() => _ctrl.stream;
 
   void emit(VoiceCapture capture) => _ctrl.add(capture);
+
+  @override
+  Future<void> stop() async {}
+
+  @override
+  Future<void> dispose() async {}
+}
+
+class FailingVoiceInput implements VoiceInput {
+  @override
+  Future<void> start() async {
+    throw StateError('microphone unavailable');
+  }
+
+  @override
+  Future<VoiceCapture?> captureOne() async => null;
+
+  @override
+  Stream<VoiceCapture> utterances() => const Stream.empty();
 
   @override
   Future<void> stop() async {}

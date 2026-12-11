@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadow_safety/features/sos/voiceprint/dsp/dtw.dart';
@@ -134,6 +135,49 @@ void main() {
       expect(captures.length, 1);
       expect(captures.single.samples.length, greaterThan(0));
       expect(captures.single.duration.inMilliseconds, greaterThan(400));
+    });
+  });
+
+  group('PCM stream decoding', () {
+    Uint8List pcm16(List<int> values) {
+      final bytes = Uint8List(values.length * 2);
+      for (var i = 0; i < values.length; i++) {
+        final v = values[i] & 0xffff;
+        bytes[i * 2] = v & 0xff;
+        bytes[i * 2 + 1] = (v >> 8) & 0xff;
+      }
+      return bytes;
+    }
+
+    test('carries an odd trailing byte across chunks (no desync)', () {
+      final values = [0, 1000, -1000, 32767, -32768, 12345];
+      final bytes = pcm16(values);
+      // Split at an odd offset so one sample straddles two chunks.
+      final first = Uint8List.sublistView(bytes, 0, 7);
+      final second = Uint8List.sublistView(bytes, 7);
+
+      final decoder = PcmStreamDecoder(inputRate: 16000, outputRate: 16000);
+      final a = decoder.decode(first);
+      expect(a, hasLength(3), reason: '6 of 7 bytes form 3 whole samples');
+      expect(decoder.hasPendingByte, isTrue);
+
+      final b = decoder.decode(second);
+      expect(decoder.hasPendingByte, isFalse);
+
+      final all = [...a, ...b];
+      expect(all, hasLength(values.length));
+      for (var i = 0; i < values.length; i++) {
+        expect(all[i], closeTo(values[i] / 32768.0, 1e-9));
+      }
+    });
+
+    test('resamples to the requested output rate', () {
+      final input = List<double>.generate(1600, (i) => i / 1600);
+      final out = resampleLinear(input, 16000, 8000);
+      expect(out.length, 800);
+      for (var i = 1; i < out.length; i++) {
+        expect(out[i], greaterThanOrEqualTo(out[i - 1] - 1e-9));
+      }
     });
   });
 }

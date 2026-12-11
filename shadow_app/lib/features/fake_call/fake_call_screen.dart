@@ -3,11 +3,16 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../core/widgets/shell_app_bar.dart';
+import '../../data/database/database_helper.dart';
+import '../../data/models/activity_log.dart';
+import '../safety/notification_service.dart';
+import '../sos/sos_screen.dart';
+import '../sos/sos_service.dart';
 import 'fake_call_schedule.dart';
 import 'fake_call_scheduler.dart';
 import 'sound_player.dart';
 
-enum _FakeCallStage { setup, ringing, active, ended }
+enum _FakeCallStage { setup, ringing, redialing, active, ended }
 
 class FakeCallScreen extends StatefulWidget {
   const FakeCallScreen({super.key, this.autostart = false});
@@ -28,6 +33,22 @@ class _FakeCallScreenState extends State<FakeCallScreen> {
   bool _muted = false;
   String _caller = 'Mom';
   Timer? _ticker;
+  Timer? _redialTimer;
+
+  // Escalation policy: an attempt rings 5 times (one ringtone loop each,
+  // 3.2 s measured from assets/sounds/ringtone.wav), then calls back up to
+  // 3 more times. Declining 3 times also escalates. Answering resets all.
+  static const int ringsPerAttempt = 5;
+  static const Duration ringLoopDuration = Duration(milliseconds: 3200);
+  static const int maxRingOutAttempts = 4; // 1 initial + 3 callbacks
+  static const int maxDeclines = 3;
+  static const Duration redialGap = Duration(seconds: 2);
+
+  int _attempt = 1;
+  int _ringOuts = 0;
+  int _declines = 0;
+  DateTime? _ringStartedAt;
+  bool _escalated = false;
 
   static const List<String> _suggestedLines = [
     '“I’m just around the corner — give me five minutes.”',
@@ -50,15 +71,21 @@ class _FakeCallScreenState extends State<FakeCallScreen> {
     FakeCallScheduler.instance.addListener(_onSchedulesChange);
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
+      if (_stage == _FakeCallStage.ringing && _ringStartedAt != null) {
+        // Wall-clock based: survives ticker pauses (background/screen-off).
+        final elapsed = DateTime.now().difference(_ringStartedAt!);
+        _ringSeconds = elapsed.inSeconds;
+        final ringOutAt = ringLoopDuration * ringsPerAttempt;
+        if (elapsed >= ringOutAt) {
+          _handleRingOut();
+          return;
+        }
+      }
       setState(() {
-        switch (_stage) {
-          case _FakeCallStage.ringing:
-            _ringSeconds++;
-          case _FakeCallStage.active:
-            _callSeconds++;
-          case _FakeCallStage.setup:
-          case _FakeCallStage.ended:
-            break;
+        if (_stage == _FakeCallStage.ringing) {
+          // _ringSeconds already updated from wall clock above.
+        } else if (_stage == _FakeCallStage.active) {
+          _callSeconds++;
         }
       });
     });
@@ -79,15 +106,25 @@ class _FakeCallScreenState extends State<FakeCallScreen> {
   void dispose() {
     FakeCallScheduler.instance.removeListener(_onSchedulesChange);
     _ticker?.cancel();
+    _redialTimer?.cancel();
     _contactController.dispose();
     SoundPlayer.instance.stopAll(); // never leave a ringtone running
     super.dispose();
   }
 
   void _startCall() {
+    _attempt = 1;
+    _ringOuts = 0;
+    _declines = 0;
+    _escalated = false;
+    _beginAttempt();
+  }
+
+  void _beginAttempt() {
     setState(() {
       _stage = _FakeCallStage.ringing;
       _ringSeconds = 0;
+      _ringStartedAt = DateTime.now();
       _callSeconds = 0;
       _muted = false;
     });
@@ -95,14 +132,69 @@ class _FakeCallScreenState extends State<FakeCallScreen> {
   }
 
   void _answer() {
+    _redialTimer?.cancel();
     setState(() => _stage = _FakeCallStage.active);
     SoundPlayer.instance.stopAll();
   }
 
   void _decline() {
-    _stage = _FakeCallStage.ended;
-    _callSeconds = 0;
+    if (_stage != _FakeCallStage.ringing || _escalated) return;
+    _declines++;
     SoundPlayer.instance.stopAll();
+    _log('Fake call declined ($_declines/$maxDeclines) from $_caller');
+    if (_declines >= maxDeclines) {
+      _escalate('declined $maxDeclines times');
+      return;
+    }
+    _scheduleRedial();
+  }
+
+  void _handleRingOut() {
+    if (_stage != _FakeCallStage.ringing || _escalated) return;
+    _ringOuts++;
+    SoundPlayer.instance.stopAll();
+    _log('Fake call rang out unanswered to the 5th ring '
+        '($_ringOuts/$maxRingOutAttempts) from $_caller');
+    if (_ringOuts >= maxRingOutAttempts) {
+      _escalate('unanswered after $maxRingOutAttempts attempts');
+      return;
+    }
+    _scheduleRedial();
+  }
+
+  void _scheduleRedial() {
+    setState(() => _stage = _FakeCallStage.redialing);
+    _redialTimer?.cancel();
+    _redialTimer = Timer(redialGap, () {
+      if (!mounted || _escalated) return;
+      if (_stage != _FakeCallStage.redialing) return;
+      _attempt++;
+      _beginAttempt();
+    });
+  }
+
+  Future<void> _escalate(String reason) async {
+    if (_escalated) return;
+    _escalated = true;
+    _redialTimer?.cancel();
+    SoundPlayer.instance.stopAll();
+    await _log('Fake call $reason — activating full SOS');
+    await SosService.instance.activateSOS(
+      message: 'Fake call from $_caller was $reason',
+      quickEvidence: true,
+    );
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(builder: (_) => const SosScreen()),
+    );
+  }
+
+  Future<void> _log(String detail) async {
+    try {
+      await DatabaseHelper.instance.insertActivityLog(
+        ActivityLog(type: 'fake_call', detail: detail),
+      );
+    } catch (_) {}
   }
 
   void _endCall() {
@@ -184,6 +276,7 @@ class _FakeCallScreenState extends State<FakeCallScreen> {
     return switch (_stage) {
       _FakeCallStage.setup => _buildSetup(context),
       _FakeCallStage.ringing => _buildRinging(context),
+      _FakeCallStage.redialing => _buildRedialing(context),
       _FakeCallStage.active => _buildActive(context),
       _FakeCallStage.ended => _buildEnded(context),
     };
@@ -419,6 +512,35 @@ class _FakeCallScreenState extends State<FakeCallScreen> {
         createdAt: DateTime.now(),
       ),
     );
+    // Exact alarms need a user grant on Android 13+; without it scheduled
+    // calls can fire minutes late under Doze.
+    if (mounted && !await NotificationService.instance.canScheduleExact()) {
+      await NotificationService.instance.requestExactAlarms();
+    }
+  }
+
+  Widget _buildRedialing(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF0B1E0B),
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(color: Colors.greenAccent),
+            const SizedBox(height: 20),
+            Text(
+              'Calling $_caller back…',
+              style: const TextStyle(color: Colors.white, fontSize: 20),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Attempt ${_attempt + 1}/$maxRingOutAttempts',
+              style: const TextStyle(color: Colors.grey),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _buildRinging(BuildContext context) {
@@ -448,6 +570,11 @@ class _FakeCallScreenState extends State<FakeCallScreen> {
                     'Incoming call…',
                     style: TextStyle(color: Colors.grey[400]),
                   ),
+                  if (_attempt > 1)
+                    Text(
+                      'Calling back — attempt $_attempt/$maxRingOutAttempts',
+                      style: const TextStyle(color: Colors.amber),
+                    ),
                 ],
               ),
               Text(

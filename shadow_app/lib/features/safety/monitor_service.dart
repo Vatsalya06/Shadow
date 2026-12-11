@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import '../sos/guardian_alert_service.dart';
 import '../sos/low_battery_alert.dart';
 import '../sos/recording_delivery_service.dart';
+import '../sos/sos_service.dart';
 import 'risk/high_risk_zone_monitor.dart';
 
 /// Background duties that must tick while the process is alive:
@@ -24,6 +25,10 @@ class MonitorService with WidgetsBindingObserver {
 
   Timer? _timer;
   bool _started = false;
+
+  /// Called on every app-foreground transition (used to resume background
+  /// voice-SOS listening if the user had it enabled).
+  VoidCallback? onResumed;
 
   void start() {
     if (_started) return;
@@ -46,12 +51,22 @@ class MonitorService with WidgetsBindingObserver {
     try {
       await HighRiskZoneMonitor.instance.poll();
     } catch (_) {}
+    // Keep the cached fix fresh while an SOS is live so the next guardian
+    // message (e.g. a recording link) carries the current location.
+    if (SosService.instance.phase == SosPhase.activated) {
+      try {
+        await SosService.instance.refreshLocation();
+      } catch (_) {}
+    }
   }
 
   @override
   Future<void> didChangeAppLifecycleState(AppLifecycleState state) async {
     if (state == AppLifecycleState.resumed) {
       await tick();
+      try {
+        onResumed?.call();
+      } catch (_) {}
     }
   }
 

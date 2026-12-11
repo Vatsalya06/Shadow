@@ -1,7 +1,13 @@
+import 'dart:async';
+
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 
+import '../../core/auth/auth_service.dart';
 import '../../core/widgets/shell_app_bar.dart';
+import '../../data/database/database_helper.dart';
+import '../../data/models/activity_log.dart';
 import '../../data/models/sos_log.dart';
 import 'destination_picker.dart';
 import 'guardian_alert_service.dart';
@@ -21,10 +27,18 @@ class SosScreen extends StatefulWidget {
 class _SosScreenState extends State<SosScreen> {
   final _messageController = TextEditingController();
 
+  int _logoTaps = 0;
+  DateTime? _lastLogoTap;
+
   @override
   void initState() {
     super.initState();
     SosService.instance.addListener(_onServiceChange);
+    SosService.instance.loadDuressFakeOff();
+    // Cold reopen: restore a still-activated SOS from the DB (and clear a
+    // stale duress flag when there is none) instead of guessing from the
+    // persisted fake-off flag alone.
+    unawaited(SosService.instance.restoreActiveSos());
   }
 
   @override
@@ -44,11 +58,91 @@ class _SosScreenState extends State<SosScreen> {
   }
 
   Future<void> _completeSos() async {
-    await SosService.instance.completeSOS();
+    if (AuthService.instance.sosPasswordsSet) {
+      await _showStopPasswordPad(isCancel: false);
+    } else {
+      await SosService.instance.completeSOS();
+    }
   }
 
   Future<void> _cancelSos() async {
-    await SosService.instance.cancelSOS();
+    if (AuthService.instance.sosPasswordsSet) {
+      await _showStopPasswordPad(isCancel: true);
+    } else {
+      await SosService.instance.cancelSOS();
+    }
+  }
+
+  /// Dual-password SOS stop: the safe password really stops the SOS; the
+  /// duress password shows a fake "SOS off" screen while everything keeps
+  /// running in the background until the safe password is entered.
+  ///
+  /// The dialog only *verifies* and returns a result (`'safe'` / `'duress'`).
+  /// All service side-effects run here, after the dialog route has fully
+  /// completed — never inside the dialog's button handler. (The previous
+  /// version disposed its TextEditingController right after `pop()`, while
+  /// the exit animation was still building the TextField, which crashed
+  /// the app with a framework red screen on both password paths.)
+  Future<void> _showStopPasswordPad({required bool isCancel}) async {
+    final result = await showDialog<String>(
+      context: context,
+      builder: (_) => _StopPasswordDialog(isCancel: isCancel),
+    );
+    if (!mounted || result == null) return;
+
+    if (result == 'safe') {
+      if (isCancel) {
+        await SosService.instance.cancelSOS();
+      } else {
+        await SosService.instance.completeSOS();
+      }
+      return;
+    }
+
+    if (result == 'duress') {
+      await SosService.instance.setDuressFakeOff(true);
+      try {
+        await DatabaseHelper.instance.insertActivityLog(
+          ActivityLog(
+            type: 'sos',
+            detail:
+                'Duress password entered — fake SOS-off '
+                'screen shown, SOS continues in background',
+          ),
+        );
+      } catch (_) {}
+    }
+  }
+
+  /// Exits the completed phase: clears the sticky completed state, then
+  /// returns to Home when a router is present (real app shell), otherwise
+  /// pops if possible (tests / standalone hosting).
+  void _backToHome() {
+    SosService.instance.reset();
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      router.go(ShellAppBar.homeRoute);
+    } else if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  void _startNewSos() {
+    SosService.instance.reset();
+  }
+
+  void _onFakeLogoTap() {
+    final now = DateTime.now();
+    if (_lastLogoTap != null &&
+        now.difference(_lastLogoTap!) > const Duration(seconds: 2)) {
+      _logoTaps = 0;
+    }
+    _lastLogoTap = now;
+    _logoTaps++;
+    if (_logoTaps >= 3) {
+      _logoTaps = 0;
+      _showStopPasswordPad(isCancel: false);
+    }
   }
 
   @override
@@ -67,12 +161,21 @@ class _SosScreenState extends State<SosScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            _StatusBanner(phase: phase),
+            _StatusBanner(
+              phase: service.duressFakeOff ? SosPhase.completed : phase,
+            ),
             const SizedBox(height: 32),
-            if (phase == SosPhase.activated)
+            if (service.duressFakeOff && phase == SosPhase.activated)
+              _FakeOffPanel(onLogoTap: _onFakeLogoTap)
+            else if (phase == SosPhase.activated)
               _ActiveSosPanel(
                 activeLog: service.activeLog,
                 onComplete: _completeSos,
+              )
+            else if (phase == SosPhase.completed)
+              _CompletedSosPanel(
+                onBackToHome: _backToHome,
+                onNewSos: _startNewSos,
               )
             else
               _IdleSosPanel(
@@ -82,7 +185,7 @@ class _SosScreenState extends State<SosScreen> {
             const SizedBox(height: 24),
             const _DestinationCard(),
             const SizedBox(height: 8),
-            if (phase == SosPhase.activated) ...[
+            if (phase == SosPhase.activated && !service.duressFakeOff) ...[
               OutlinedButton.icon(
                 onPressed: _cancelSos,
                 icon: const Icon(Icons.close),
@@ -96,6 +199,197 @@ class _SosScreenState extends State<SosScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// SOS stop-password dialog. Owns its [TextEditingController] so disposal
+/// happens in [State.dispose] — after the dialog route (including its exit
+/// animation) is gone from the tree. Pops with `'safe'` or `'duress'` on a
+/// correct entry; the caller performs the service side-effects.
+class _StopPasswordDialog extends StatefulWidget {
+  const _StopPasswordDialog({required this.isCancel});
+
+  final bool isCancel;
+
+  @override
+  State<_StopPasswordDialog> createState() => _StopPasswordDialogState();
+}
+
+class _StopPasswordDialogState extends State<_StopPasswordDialog> {
+  final _controller = TextEditingController();
+
+  int _attempts = 0;
+  bool _locked = false;
+  String? _error;
+  bool _verifying = false;
+  Timer? _unlockTimer;
+
+  @override
+  void dispose() {
+    _unlockTimer?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_verifying) return;
+    setState(() => _verifying = true);
+    final entered = _controller.text;
+    try {
+      if (await AuthService.instance.verifySosSafe(entered)) {
+        if (mounted) Navigator.of(context).pop('safe');
+        return;
+      }
+      if (await AuthService.instance.verifySosDuress(entered)) {
+        if (mounted) Navigator.of(context).pop('duress');
+        return;
+      }
+    } catch (_) {
+      // Verification itself failed (e.g. storage unavailable): fall through
+      // and treat it like a wrong entry rather than crashing the pad.
+    }
+    if (!mounted) return;
+    setState(() {
+      _verifying = false;
+      _error = 'Incorrect password.';
+      _controller.clear();
+      _attempts++;
+      if (_attempts >= 3) {
+        _locked = true;
+        _unlockTimer?.cancel();
+        // The timer itself is the unlock signal (not a wall-clock compare
+        // in build), so Continue re-enables exactly when the wait is over.
+        _unlockTimer = Timer(const Duration(seconds: 30), () {
+          if (mounted) setState(() => _locked = false);
+        });
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final locked = _locked;
+    return AlertDialog(
+      title: Text(widget.isCancel ? 'Cancel SOS' : 'Complete SOS'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Enter your SOS password to continue.'),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _controller,
+            obscureText: true,
+            enabled: !locked && !_verifying,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: 'Password',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            Text(_error!, style: TextStyle(color: Colors.red.shade700)),
+          ],
+          if (locked) ...[
+            const SizedBox(height: 8),
+            const Text('Too many wrong tries — wait a moment.'),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _verifying ? null : () => Navigator.of(context).pop(),
+          child: const Text('Back'),
+        ),
+        FilledButton(
+          onPressed: (locked || _verifying) ? null : _submit,
+          child: const Text('Continue'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Fake "SOS off" screen shown after the duress password is entered.
+/// Looks like a resolved SOS; the real SOS keeps running in the background.
+/// Tapping the logo 3 times covertly opens the password pad again.
+class _FakeOffPanel extends StatelessWidget {
+  const _FakeOffPanel({required this.onLogoTap});
+
+  final VoidCallback onLogoTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        GestureDetector(
+          onTap: onLogoTap,
+          child: const Icon(
+            Icons.health_and_safety,
+            color: Colors.green,
+            size: 72,
+          ),
+        ),
+        const SizedBox(height: 16),
+        const Text(
+          'SOS turned off',
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Your guardians have been stood down. Stay safe.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: Colors.grey),
+        ),
+      ],
+    );
+  }
+}
+
+/// Shown after the safe password really stops an SOS. Unlike the fake-off
+/// panel this state is genuinely over, so the way out is explicit: Back to
+/// Home (which also resets the sticky completed phase) or a brand-new SOS.
+class _CompletedSosPanel extends StatelessWidget {
+  const _CompletedSosPanel({
+    required this.onBackToHome,
+    required this.onNewSos,
+  });
+
+  final VoidCallback onBackToHome;
+  final VoidCallback onNewSos;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        const Icon(Icons.check_circle, color: Colors.green, size: 72),
+        const SizedBox(height: 16),
+        const Text(
+          'SOS completed',
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Your SOS has been resolved and your guardians have been '
+          'stood down. Stay safe.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: Colors.grey),
+        ),
+        const SizedBox(height: 24),
+        FilledButton.icon(
+          onPressed: onBackToHome,
+          icon: const Icon(Icons.home_rounded),
+          label: const Text('Back to Home'),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: onNewSos,
+          icon: const Icon(Icons.sos),
+          label: const Text('New SOS'),
+        ),
+      ],
     );
   }
 }
@@ -371,15 +665,20 @@ class _SosRecordingPanelState extends State<_SosRecordingPanel> {
     }
 
     if (service.isRecording && service.medium == RecordingMedium.video) {
+      // The controller is disposed/recreated on segment rollover and on
+      // stop, so it can legitimately be null mid-recording — never
+      // force-unwrap it in build.
+      final videoController = service.videoController;
       return Column(
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: AspectRatio(
-              aspectRatio: 3 / 4,
-              child: CameraPreview(service.videoController!),
+          if (videoController != null)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: AspectRatio(
+                aspectRatio: 3 / 4,
+                child: CameraPreview(videoController),
+              ),
             ),
-          ),
           const SizedBox(height: 12),
           _recordingIndicator(context),
           const SizedBox(height: 8),
@@ -451,7 +750,7 @@ class _SosRecordingPanelState extends State<_SosRecordingPanel> {
     );
   }
 
-Widget _recordingIndicator(BuildContext context) {
+  Widget _recordingIndicator(BuildContext context) {
     final segment = RecordingService.instance.segmentNumber;
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -603,16 +902,14 @@ class _SegmentStatus extends StatelessWidget {
           label: guardianLabel,
           ok: segment.notified,
         ),
-        if (segment.lastError?.isNotEmpty == true &&
-            !segment.uploaded &&
-            segment.uploadStatus == RecordingSegment.uploadFailed)
+        if (segment.lastError?.isNotEmpty == true && segment.needsWork)
           Padding(
             padding: const EdgeInsets.only(top: 4),
             child: Text(
-              'Cloud upload will retry automatically when configured/online.',
+              segment.lastError!,
               style: TextStyle(
                 fontSize: 11,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                color: Theme.of(context).colorScheme.error,
               ),
             ),
           ),
@@ -950,7 +1247,9 @@ class _DestinationCardState extends State<_DestinationCard> {
               child: OutlinedButton.icon(
                 onPressed: _openPicker,
                 icon: const Icon(Icons.edit_location_alt, size: 18),
-                label: Text(pin == null ? 'Set destination' : 'Edit destination'),
+                label: Text(
+                  pin == null ? 'Set destination' : 'Edit destination',
+                ),
               ),
             ),
           ],

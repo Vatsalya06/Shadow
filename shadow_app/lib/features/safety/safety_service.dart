@@ -154,7 +154,10 @@ class SafetyService extends ChangeNotifier {
     _autoSosAt = DateTime.now();
     _logActivity('safety', 'AUTO SOS triggered from missed check-in');
 
-    await SosService.instance.activateSOS(message: 'Auto SOS (check-in missed)');
+    await SosService.instance.activateSOS(
+      message: 'Auto SOS (check-in missed)',
+      quickEvidence: true,
+    );
 
     notifyListeners();
   }

@@ -121,7 +121,12 @@ class FakeCallScheduler extends ChangeNotifier {
   }
 
   Future<void> toggleSchedule(FakeCallSchedule schedule, bool enabled) async {
-    await updateSchedule(schedule.copyWith(enabled: enabled));
+    // Re-enabling a fired "once" schedule must clear lastTriggeredAt, or
+    // nextFireTime stays null forever and the call never rings again.
+    await updateSchedule(schedule.copyWith(
+      enabled: enabled,
+      clearLastTriggered: enabled && schedule.mode == FakeCallMode.once,
+    ));
   }
 
   /// Marks a fired call: records when it rang, disables "once" schedules,

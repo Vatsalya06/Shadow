@@ -74,6 +74,11 @@ class GuardianAlertService extends ChangeNotifier {
 
   static const String smsFooter = 'Sent from the SHADOW safety app.';
 
+  /// A recording MMS that keeps failing (e.g. the clip is larger than the
+  /// carrier's MMS limit) is dropped after this many retries so the outbox
+  /// does not retry forever. The clip stays in the gallery for manual sharing.
+  static const int maxRecordingSendAttempts = 5;
+
   GuardianAlertGateway gateway = AndroidGuardianAlertGateway();
 
   List<GuardianAlertRecipient> _recipients = const [];
@@ -118,6 +123,9 @@ class GuardianAlertService extends ChangeNotifier {
       buffer
         ..write('\n\nMy location: $latitude, $longitude')
         ..write('\nhttps://maps.google.com/?q=$latitude,$longitude');
+    } else {
+      buffer.write('\n\nMy live location is unavailable right now — '
+          'please call me.');
     }
     buffer.write('\n\n$smsFooter');
     return buffer.toString();
@@ -268,6 +276,9 @@ class GuardianAlertService extends ChangeNotifier {
       buffer
         ..write('\n\nMy location: $latitude, $longitude')
         ..write('\nhttps://maps.google.com/?q=$latitude,$longitude');
+    } else {
+      buffer.write('\n\nMy live location is unavailable right now — '
+          'please call me.');
     }
     buffer.write('\n\n$smsFooter');
     return buffer.toString();
@@ -277,7 +288,9 @@ class GuardianAlertService extends ChangeNotifier {
   /// queued in the offline outbox and retried automatically. 112 is included
   /// only when the user enabled "Also text 112"; it cannot open links, so the
   /// dial action remains the primary emergency path.
-  Future<void> sendCloudRecordingLink({
+  /// Returns false only when there is nobody to send to, so callers do not
+  /// mark the segment as delivered when the link reached no guardian.
+  Future<bool> sendCloudRecordingLink({
     required String link,
     int? sosLogId,
     double? latitude,
@@ -292,7 +305,7 @@ class GuardianAlertService extends ChangeNotifier {
               'configured',
         ),
       );
-      return;
+      return false;
     }
 
     final body = buildCloudLinkMessage(
@@ -320,6 +333,7 @@ class GuardianAlertService extends ChangeNotifier {
       );
     }
     notifyListeners();
+    return true;
   }
 
   Future<void> resendLastRecording() async {
@@ -374,16 +388,31 @@ class GuardianAlertService extends ChangeNotifier {
       final db = DatabaseHelper.instance;
       final items = await db.getUndeliveredOutboxItems();
       for (final item in items) {
-        final ok = item.kind == 'video'
-            ? await gateway.sendRecording(item.phone, item.payload)
-            : await gateway.sendSms(item.phone, item.payload);
-        if (ok) {
-          await db.markOutboxDelivered(item.id!);
+        final isMedia = item.kind == 'video';
+        if (isMedia && item.attempts >= maxRecordingSendAttempts) {
+          await db.deleteOutboxItem(item.id!);
           await db.insertActivityLog(
             ActivityLog(
               type: 'sos',
-              detail: 'Queued ${item.kind == 'video' ? 'recording' : 'SMS'} '
-                  'delivered to ${item.recipientName} (${item.phone})',
+              detail: 'Recording could not be sent to '
+                  '${item.recipientName} (${item.phone}) after '
+                  '${item.attempts} attempts — it is still in the gallery',
+            ),
+          );
+          continue;
+        }
+        final ok = switch (item.kind) {
+          'video' => await gateway.sendRecording(item.phone, item.payload),
+          _ => await gateway.sendSms(item.phone, item.payload),
+        };
+        if (ok) {
+          await db.markOutboxDelivered(item.id!);
+          final label = item.kind == 'video' ? 'recording' : 'SMS';
+          await db.insertActivityLog(
+            ActivityLog(
+              type: 'sos',
+              detail: 'Queued $label delivered to '
+                  '${item.recipientName} (${item.phone})',
             ),
           );
         } else {

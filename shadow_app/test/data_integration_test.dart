@@ -71,6 +71,31 @@ void main() {
     });
   });
 
+  test('historical_risk_grid.json is the updated NCRB 2017-2022 grid', () {
+    final data = readJson('assets/historical_risk_grid.json');
+    expect(data['format_version'], 2);
+    expect(data['generated'], '2026-09-08');
+    expect(data['purpose'] as String, contains('2017-2022'));
+
+    final cells = data['cells'] as Map<String, dynamic>;
+    expect(cells, hasLength(34));
+
+    final states = <String>{};
+    for (final cell in cells.values) {
+      final c = cell as Map<String, dynamic>;
+      states.add(c['state'] as String);
+      expect(c['lat'], isA<num>());
+      expect(c['lon'], isA<num>());
+      expect(c['years'], 6);
+      expect(c['historical_risk_score'], isA<num>());
+      expect(
+        c['risk_level'],
+        isIn(['Low', 'Medium', 'High', 'Critical']),
+      );
+    }
+    expect(states, containsAll(['Karnataka', 'Ladakh', 'Punjab']));
+  });
+
   test('labels.json and feature_names.json parse with expected shape', () {
     final labels = readJson('assets/labels.json');
     expect(labels['classes'], isA<List<dynamic>>());

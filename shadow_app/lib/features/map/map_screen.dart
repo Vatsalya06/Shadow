@@ -13,6 +13,7 @@ import 'package:latlong2/latlong.dart';
 import '../../app/routes.dart';
 import '../../app/theme.dart';
 import '../../core/widgets/shell_app_bar.dart';
+import '../safety/risk/corridor_monitor.dart';
 import '../safety/risk/risk_data_store.dart';
 import '../safety/risk/safe_route_service.dart';
 import 'heatmap_overlay.dart';
@@ -25,19 +26,38 @@ class _PlaceResult {
   final LatLng point;
 }
 
+String _formatDistanceKm(double distanceKm) => distanceKm < 1
+    ? '${(distanceKm * 1000).round()} m'
+    : '${distanceKm.toStringAsFixed(1)} km';
+
 /// One route returned by the routing engine, scored against the risk grid.
+///
+/// [id] and the rich summary fields (max/dominant level, per-level counts,
+/// sample count) come from the integrate-asmitha-data route scorer; they
+/// default to empty/unknown on the legacy fallback path where no risk
+/// data was loaded yet.
 class _ScoredRoute {
   _ScoredRoute({
+    required this.id,
     required this.points,
     required this.safetyScore,
     required this.distanceKm,
     required this.durationSec,
+    this.maxLevel,
+    this.dominantLevel,
+    this.levelCounts = const {},
+    this.sampleCount = 0,
   });
 
+  final String id;
   final List<LatLng> points;
   final double safetyScore;
   final double distanceKm;
   final double durationSec;
+  final int? maxLevel;
+  final int? dominantLevel;
+  final Map<int, int> levelCounts;
+  final int sampleCount;
 
   Color get color {
     if (safetyScore >= 80.0) return Colors.green;
@@ -45,12 +65,18 @@ class _ScoredRoute {
     return Colors.red;
   }
 
+  String get maxLevelLabel =>
+      maxLevel == null ? 'Unknown' : RiskSample.levelKeys[maxLevel!];
+
+  String get dominantLevelLabel =>
+      dominantLevel == null ? 'Unknown' : RiskSample.levelKeys[dominantLevel!];
+
+  int countFor(int level) => levelCounts[level] ?? 0;
+
   String get summaryLabel {
     final score = 'Safe ${safetyScore.toStringAsFixed(0)}/100';
-    final dist = distanceKm < 1
-        ? '${(distanceKm * 1000).round()} m'
-        : '${distanceKm.toStringAsFixed(1)} km';
-    return '$score • $dist • ${_formatDuration(durationSec)}';
+    return '$score • ${_formatDistanceKm(distanceKm)} • '
+        '${_formatDuration(durationSec)}';
   }
 }
 
@@ -110,6 +136,11 @@ class _MapScreenState extends State<MapScreen> {
   final RiskDataStore _riskStore = RiskDataStore();
   RouteRiskService? _riskService;
 
+  // Corridor/geofence monitoring (from integrate-asmitha-data): watches the
+  // live position against the selected route and the risk grid.
+  final CorridorMonitor _corridorMonitor = CorridorMonitor();
+  CorridorMonitorStatus _corridorStatus = CorridorMonitorStatus.unknown;
+
   final List<LatLng> _nationalSafeHubs = [
     const LatLng(12.9360, 77.6980), // Bengaluru Safe Hub
     const LatLng(28.6139, 77.2090), // New Delhi Safe Hub
@@ -162,8 +193,9 @@ class _MapScreenState extends State<MapScreen> {
 
   Future<void> _loadRiskData() async {
     try {
-      final String response =
-          await rootBundle.loadString('assets/risk_interpolator.json');
+      final String response = await rootBundle.loadString(
+        'assets/risk_interpolator.json',
+      );
       // Feed the same risk grid to the route scorer so heatmap and routing
       // agree on where danger is.
       _riskStore.ingestDatasetJson(response);
@@ -176,8 +208,10 @@ class _MapScreenState extends State<MapScreen> {
       for (final cell in cells) {
         final double lat = (cell['lat'] as num).toDouble();
         final double lng = (cell['lon'] as num).toDouble();
-        final List<dynamic> levels = cell['levels'] as List<dynamic>? ?? const [];
-        final List<dynamic> scores = cell['scores'] as List<dynamic>? ?? const [];
+        final List<dynamic> levels =
+            cell['levels'] as List<dynamic>? ?? const [];
+        final List<dynamic> scores =
+            cell['scores'] as List<dynamic>? ?? const [];
 
         final Map<int, int> levelCounts = {};
         for (final lvl in levels) {
@@ -190,7 +224,8 @@ class _MapScreenState extends State<MapScreen> {
         if (levelCounts.isNotEmpty) {
           int modalCount = -1;
           levelCounts.forEach((lvl, count) {
-            if (count > modalCount || (count == modalCount && lvl > modalLevel)) {
+            if (count > modalCount ||
+                (count == modalCount && lvl > modalLevel)) {
               modalLevel = lvl;
               modalCount = count;
             }
@@ -225,6 +260,9 @@ class _MapScreenState extends State<MapScreen> {
       setState(() {
         _riskMarkers = loadedMarkers;
       });
+      // Routes calculated before the risk data finished loading were
+      // scored with the legacy heuristic — rescore them now (branch-style).
+      unawaited(_rescoreCurrentRoute());
     } catch (e) {
       debugPrint('Error loading risk data: $e');
     }
@@ -265,18 +303,21 @@ class _MapScreenState extends State<MapScreen> {
 
     try {
       final Position initialPosition = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+        ),
       );
       _updateUserLocationAndRoute(initialPosition);
 
-      _positionStream = Geolocator.getPositionStream(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          distanceFilter: 5,
-        ),
-      ).listen((Position position) {
-        _updateUserLocationAndRoute(position);
-      });
+      _positionStream =
+          Geolocator.getPositionStream(
+            locationSettings: const LocationSettings(
+              accuracy: LocationAccuracy.high,
+              distanceFilter: 5,
+            ),
+          ).listen((Position position) {
+            _updateUserLocationAndRoute(position);
+          });
     } catch (e) {
       if (mounted) {
         _showSnackBar('Unable to access GPS location: $e');
@@ -313,6 +354,7 @@ class _MapScreenState extends State<MapScreen> {
 
     _mapController.move(userLatLng, _mapController.camera.zoom);
     _routeToDestinationOrHub(userLatLng);
+    _updateCorridorStatus(userLatLng);
   }
 
   LatLng _findNearestSafeHub(LatLng userLocation) {
@@ -372,7 +414,9 @@ class _MapScreenState extends State<MapScreen> {
       final response = await http.get(url);
       if (seq != _routeRequestSeq) return;
       if (response.statusCode != 200) {
-        if (mounted) _showSnackBar('Routing service error (${response.statusCode}).');
+        if (mounted) {
+          _showSnackBar('Routing service error (${response.statusCode}).');
+        }
         return;
       }
 
@@ -387,9 +431,11 @@ class _MapScreenState extends State<MapScreen> {
       }
 
       final List<_ScoredRoute> candidates = [];
-      for (final route in routes) {
+      for (var i = 0; i < routes.length; i++) {
+        final route = routes[i];
         final geometry = route['geometry'] as Map<String, dynamic>?;
-        final coordinates = geometry?['coordinates'] as List<dynamic>? ?? const [];
+        final coordinates =
+            geometry?['coordinates'] as List<dynamic>? ?? const [];
 
         if (coordinates.isEmpty) continue;
 
@@ -397,28 +443,45 @@ class _MapScreenState extends State<MapScreen> {
             .map((coord) => LatLng(coord[1].toDouble(), coord[0].toDouble()))
             .toList();
 
-        final distanceKm = ((route['distance'] as num?)?.toDouble() ?? 0) / 1000;
+        final distanceKm =
+            ((route['distance'] as num?)?.toDouble() ?? 0) / 1000;
         final durationSec = (route['duration'] as num?)?.toDouble() ?? 0;
 
         double score;
+        int? maxLevel;
+        int? dominantLevel;
+        Map<int, int> levelCounts = const {};
+        var sampleCount = 0;
         final service = _riskService;
         if (service != null && _riskStore.cellCount > 0) {
           final result = await service.scoreRoute([
             for (final p in points) (p.latitude, p.longitude),
           ]);
           score = result.safetyScore;
+          maxLevel = result.maxLevel;
+          dominantLevel = result.dominantLevel;
+          levelCounts = result.levelCounts;
+          sampleCount = result.sampleCount;
         } else {
           // No risk grid loaded yet — fall back to the local zone heuristic.
+          // _rescoreCurrentRoute() re-scores properly once data loads.
           score = _calculateRouteSafetyScore(points);
         }
         if (seq != _routeRequestSeq) return;
 
-        candidates.add(_ScoredRoute(
-          points: points,
-          safetyScore: score,
-          distanceKm: distanceKm,
-          durationSec: durationSec,
-        ));
+        candidates.add(
+          _ScoredRoute(
+            id: 'R${i + 1}',
+            points: points,
+            safetyScore: score,
+            distanceKm: distanceKm,
+            durationSec: durationSec,
+            maxLevel: maxLevel,
+            dominantLevel: dominantLevel,
+            levelCounts: levelCounts,
+            sampleCount: sampleCount,
+          ),
+        );
       }
 
       if (candidates.isEmpty) {
@@ -426,8 +489,9 @@ class _MapScreenState extends State<MapScreen> {
         return;
       }
 
-      // Safest route first.
-      candidates.sort((a, b) => b.safetyScore.compareTo(a.safetyScore));
+      // Safest route first (branch ranking: safety, then lower max risk,
+      // then shorter duration).
+      candidates.sort(_compareScoredRoutes);
 
       if (!mounted) return;
       setState(() {
@@ -439,6 +503,7 @@ class _MapScreenState extends State<MapScreen> {
         // Open the map to fit the whole journey.
         _fitToPoints([origin, destination]);
       });
+      _updateCorridorStatus(_currentLocation);
     } catch (e) {
       if (seq == _routeRequestSeq && mounted) {
         _showSnackBar('Routing service error: $e');
@@ -482,15 +547,87 @@ class _MapScreenState extends State<MapScreen> {
 
     for (final point in points) {
       for (final zone in _safetyHeatmapZones) {
-        final double distMeters = distance.as(LengthUnit.Meter, point, zone.point);
+        final double distMeters = distance.as(
+          LengthUnit.Meter,
+          point,
+          zone.point,
+        );
         if (distMeters <= zone.radius) {
-          final double weight = _autoTravelMode == AutoTravelMode.walking ? 1.8 : 1.2;
+          final double weight = _autoTravelMode == AutoTravelMode.walking
+              ? 1.8
+              : 1.2;
           deductions += weight;
         }
       }
     }
 
     return (100.0 - deductions).clamp(0.0, 100.0);
+  }
+
+  /// Route ranking from integrate-asmitha-data: safest first, then lower
+  /// maximum risk level, then shorter duration.
+  static int _compareScoredRoutes(_ScoredRoute a, _ScoredRoute b) {
+    final bySafety = b.safetyScore.compareTo(a.safetyScore);
+    if (bySafety != 0) return bySafety;
+    final byMax = (a.maxLevel ?? -1).compareTo(b.maxLevel ?? -1);
+    if (byMax != 0) return byMax;
+    return a.durationSec.compareTo(b.durationSec);
+  }
+
+  /// Re-scores already-calculated candidates once risk data is available,
+  /// preserving the user's selected route by id (branch behaviour).
+  Future<void> _rescoreCurrentRoute() async {
+    final service = _riskService;
+    if (service == null || _routeCandidates.isEmpty) return;
+    final selectedId = _routeCandidates[_selectedRouteIndex].id;
+
+    final rescored = <_ScoredRoute>[];
+    for (final candidate in _routeCandidates) {
+      final result = await service.scoreRoute([
+        for (final p in candidate.points) (p.latitude, p.longitude),
+      ]);
+      rescored.add(
+        _ScoredRoute(
+          id: candidate.id,
+          points: candidate.points,
+          safetyScore: result.safetyScore,
+          distanceKm: candidate.distanceKm,
+          durationSec: candidate.durationSec,
+          maxLevel: result.maxLevel,
+          dominantLevel: result.dominantLevel,
+          levelCounts: result.levelCounts,
+          sampleCount: result.sampleCount,
+        ),
+      );
+    }
+    if (!mounted) return;
+
+    rescored.sort(_compareScoredRoutes);
+    var newIndex = rescored.indexWhere((r) => r.id == selectedId);
+    if (newIndex < 0) newIndex = 0;
+    setState(() {
+      _routeCandidates = rescored;
+      _selectedRouteIndex = newIndex;
+      _routePoints = rescored[newIndex].points;
+      _safetyScore = rescored[newIndex].safetyScore;
+    });
+    _updateCorridorStatus(_currentLocation);
+  }
+
+  /// Geofence/corridor check at [location] against the selected route;
+  /// shows a snackbar when the monitor emits a new alert.
+  void _updateCorridorStatus(LatLng location) {
+    final status = _corridorMonitor.evaluate(
+      lat: location.latitude,
+      lon: location.longitude,
+      route: [for (final p in _routePoints) (p.latitude, p.longitude)],
+      store: _riskStore,
+    );
+    if (!mounted) return;
+    setState(() => _corridorStatus = status);
+    if (status.alertKind != null) {
+      _showSnackBar(status.message);
+    }
   }
 
   // ---- Destination search & selection -------------------------------------
@@ -511,9 +648,12 @@ class _MapScreenState extends State<MapScreen> {
         'https://nominatim.openstreetmap.org/search?format=json'
         '&limit=6&addressdetails=0&q=${Uri.encodeQueryComponent(q)}',
       );
-      final response = await http.get(url, headers: const {
-        'User-Agent': 'shadow_safety_app (personal safety app)',
-      });
+      final response = await http.get(
+        url,
+        headers: const {
+          'User-Agent': 'shadow_safety_app (personal safety app)',
+        },
+      );
       if (response.statusCode != 200) {
         if (mounted) _showSnackBar('Search service unavailable.');
         return;
@@ -578,6 +718,7 @@ class _MapScreenState extends State<MapScreen> {
       _routePoints = route.points;
       _safetyScore = route.safetyScore;
     });
+    _updateCorridorStatus(_currentLocation);
   }
 
   void _onMapLongPress(TapPosition tapPosition, LatLng point) {
@@ -600,11 +741,17 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   void _zoomIn() {
-    _mapController.move(_mapController.camera.center, _mapController.camera.zoom + 1.0);
+    _mapController.move(
+      _mapController.camera.center,
+      _mapController.camera.zoom + 1.0,
+    );
   }
 
   void _zoomOut() {
-    _mapController.move(_mapController.camera.center, _mapController.camera.zoom - 1.0);
+    _mapController.move(
+      _mapController.camera.center,
+      _mapController.camera.zoom - 1.0,
+    );
   }
 
   void _recenterToUser() {
@@ -630,7 +777,8 @@ class _MapScreenState extends State<MapScreen> {
           IconButton(
             icon: Icon(_isHeatmapVisible ? Icons.blur_on : Icons.blur_off),
             tooltip: 'Toggle Risk Heatmap',
-            onPressed: () => setState(() => _isHeatmapVisible = !_isHeatmapVisible),
+            onPressed: () =>
+                setState(() => _isHeatmapVisible = !_isHeatmapVisible),
           ),
           IconButton(
             icon: Icon(_isDarkMode ? Icons.light_mode : Icons.dark_mode),
@@ -679,8 +827,8 @@ class _MapScreenState extends State<MapScreen> {
                       color: _safetyScore >= 80.0
                           ? Colors.green
                           : _safetyScore >= 50.0
-                              ? Colors.orange
-                              : Colors.red,
+                          ? Colors.orange
+                          : Colors.red,
                     ),
                   ],
                 ),
@@ -717,8 +865,7 @@ class _MapScreenState extends State<MapScreen> {
               ),
             ],
           ),
-          if (_isLoading)
-            const Center(child: CircularProgressIndicator()),
+          if (_isLoading) const Center(child: CircularProgressIndicator()),
           _DestinationSearchBar(
             controller: _searchController,
             focusNode: _searchFocus,
@@ -729,7 +876,8 @@ class _MapScreenState extends State<MapScreen> {
             destinationLabel: _destinationLabel,
             isDarkMode: _isDarkMode,
             onChanged: _searchPlaces,
-            onSelected: (result) => _setDestination(result.point, label: result.label),
+            onSelected: (result) =>
+                _setDestination(result.point, label: result.label),
             onClear: _clearDestination,
             onTapMap: () {
               _searchFocus.unfocus();
@@ -737,20 +885,37 @@ class _MapScreenState extends State<MapScreen> {
             },
           ),
           if (_isHeatmapVisible)
-            const Positioned(
+            const Positioned(left: 16, bottom: 16, child: HeatmapLegend()),
+          // Hidden while destination suggestions are open — the (now taller)
+          // card sits right where the suggestion list drops down and would
+          // cover the address options.
+          if (!_showSuggestions)
+            Positioned(
               left: 16,
-              bottom: 16,
-              child: HeatmapLegend(),
+              top: 76,
+              child: RepaintBoundary(
+                child: _TravelStatusCard(
+                  modeText: _getModeText(_autoTravelMode),
+                  speedKmh: _currentSpeedKmh,
+                  safetyScore: _safetyScore,
+                  maxLevelLabel: _routeCandidates.isEmpty
+                      ? null
+                      : _routeCandidates[_selectedRouteIndex].maxLevelLabel,
+                  dominantLevelLabel: _routeCandidates.isEmpty
+                      ? null
+                      : _routeCandidates[_selectedRouteIndex]
+                            .dominantLevelLabel,
+                  sampleCount: _routeCandidates.isEmpty
+                      ? 0
+                      : _routeCandidates[_selectedRouteIndex].sampleCount,
+                  levelCounts: _routeCandidates.isEmpty
+                      ? const {}
+                      : _routeCandidates[_selectedRouteIndex].levelCounts,
+                  corridorStatus: _corridorStatus,
+                  showCorridor: _routePoints.isNotEmpty,
+                ),
+              ),
             ),
-          Positioned(
-            left: 16,
-            top: 76,
-            child: _TravelStatusCard(
-              modeText: _getModeText(_autoTravelMode),
-              speedKmh: _currentSpeedKmh,
-              safetyScore: _safetyScore,
-            ),
-          ),
           Positioned(
             right: 16,
             bottom: 16,
@@ -784,13 +949,9 @@ class _MapScreenState extends State<MapScreen> {
               bottom: 96,
               child: _RouteInfoCard(
                 destinationLabel: _destinationLabel,
-                selected: _routeCandidates[_selectedRouteIndex],
-                totalOptions: _routeCandidates.length,
-                onSwitchRoute: _routeCandidates.length > 1
-                    ? () => _selectRoute(
-                          (_selectedRouteIndex + 1) % _routeCandidates.length,
-                        )
-                    : null,
+                options: _routeCandidates,
+                selectedIndex: _selectedRouteIndex,
+                onSelect: _selectRoute,
                 onClear: _clearDestination,
                 isDarkMode: _isDarkMode,
               ),
@@ -861,7 +1022,9 @@ class _DestinationSearchBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final surface = isDarkMode ? AppColors.surfaceDark : Colors.white;
-    final onSurface = isDarkMode ? AppColors.onSurfaceDark : AppColors.onSurfaceLight;
+    final onSurface = isDarkMode
+        ? AppColors.onSurfaceDark
+        : AppColors.onSurfaceLight;
 
     return Positioned(
       left: 16,
@@ -926,10 +1089,7 @@ class _DestinationSearchBar extends StatelessWidget {
               ],
             ),
             if (showSuggestions)
-              Divider(
-                height: 1,
-                color: onSurface.withValues(alpha: 0.15),
-              ),
+              Divider(height: 1, color: onSurface.withValues(alpha: 0.15)),
             if (showSuggestions)
               ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 220),
@@ -960,28 +1120,34 @@ class _DestinationSearchBar extends StatelessWidget {
   }
 }
 
-/// Bottom card showing the selected (safest) route summary.
+/// Bottom card showing the selected route summary plus the ranked route
+/// options (safer first, tappable — from integrate-asmitha-data).
 class _RouteInfoCard extends StatelessWidget {
   final String destinationLabel;
-  final _ScoredRoute selected;
-  final int totalOptions;
-  final VoidCallback? onSwitchRoute;
+  final List<_ScoredRoute> options;
+  final int selectedIndex;
+  final ValueChanged<int> onSelect;
   final VoidCallback onClear;
   final bool isDarkMode;
 
   const _RouteInfoCard({
     required this.destinationLabel,
-    required this.selected,
-    required this.totalOptions,
-    required this.onSwitchRoute,
+    required this.options,
+    required this.selectedIndex,
+    required this.onSelect,
     required this.onClear,
     required this.isDarkMode,
   });
 
+  _ScoredRoute get _selected => options[selectedIndex];
+
   @override
   Widget build(BuildContext context) {
     final surface = isDarkMode ? AppColors.surfaceDark : Colors.white;
-    final onSurface = isDarkMode ? AppColors.onSurfaceDark : AppColors.onSurfaceLight;
+    final onSurface = isDarkMode
+        ? AppColors.onSurfaceDark
+        : AppColors.onSurfaceLight;
+    final selected = _selected;
 
     return Material(
       elevation: 4,
@@ -989,67 +1155,189 @@ class _RouteInfoCard extends StatelessWidget {
       color: surface,
       child: Padding(
         padding: const EdgeInsets.all(AppSpacing.md),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.flag, color: selected.color),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    destinationLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTypography.titleSmall.copyWith(color: onSurface),
-                  ),
-                  const SizedBox(height: 2),
-                  Row(
+            Row(
+              children: [
+                Icon(Icons.flag, color: selected.color),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
                     children: [
+                      Text(
+                        destinationLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.titleSmall.copyWith(
+                          color: onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
                       Text(
                         selected.summaryLabel,
                         style: TextStyle(fontSize: 12, color: onSurface),
                       ),
-                      if (totalOptions > 1) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: selected.color.withValues(alpha: 0.18),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            '1 of $totalOptions',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                              color: selected.color,
-                            ),
-                          ),
-                        ),
-                      ],
                     ],
                   ),
-                ],
+                ),
+                IconButton(
+                  tooltip: 'Clear destination',
+                  icon: const Icon(Icons.close, size: 18),
+                  color: onSurface.withValues(alpha: 0.7),
+                  onPressed: onClear,
+                ),
+              ],
+            ),
+            if (options.length > 1) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Route options (safer first)',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: onSurface,
+                ),
+              ),
+              const SizedBox(height: 4),
+              for (var i = 0; i < options.length && i < 3; i++)
+                _RouteOptionTile(
+                  option: options[i],
+                  selected: i == selectedIndex,
+                  textColor: onSurface,
+                  onTap: () => onSelect(i),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One ranked route option row (branch tile): id, score, distance,
+/// duration and maximum risk level; tappable to select.
+class _RouteOptionTile extends StatelessWidget {
+  const _RouteOptionTile({
+    required this.option,
+    required this.selected,
+    required this.textColor,
+    required this.onTap,
+  });
+
+  final _ScoredRoute option;
+  final bool selected;
+  final Color textColor;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = option.color;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        margin: const EdgeInsets.only(top: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? color.withValues(alpha: 0.12) : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: selected ? color : textColor.withValues(alpha: 0.15),
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              selected ? Icons.check_circle : Icons.route,
+              size: 14,
+              color: color,
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                '${option.id}  ${option.safetyScore.toStringAsFixed(0)}  '
+                '${_formatDistanceKm(option.distanceKm)}  '
+                '${_formatDuration(option.durationSec)}',
+                style: TextStyle(fontSize: 11, color: textColor),
               ),
             ),
-            if (onSwitchRoute != null)
-              TextButton(
-                onPressed: onSwitchRoute,
-                child: const Text('Switch'),
+            Text(
+              option.maxLevelLabel,
+              style: TextStyle(
+                fontSize: 10,
+                color: color,
+                fontWeight: FontWeight.w600,
               ),
-            IconButton(
-              tooltip: 'Clear destination',
-              icon: const Icon(Icons.close, size: 18),
-              color: onSurface.withValues(alpha: 0.7),
-              onPressed: onClear,
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Corridor status strip (branch banner): off-route / risk-zone state with
+/// distance from the planned route and the current zone label.
+class _CorridorStatusBanner extends StatelessWidget {
+  const _CorridorStatusBanner({required this.status});
+
+  final CorridorMonitorStatus status;
+
+  @override
+  Widget build(BuildContext context) {
+    final Color color;
+    final IconData icon;
+    if (!status.isOnRoute) {
+      color = Colors.red;
+      icon = Icons.alt_route;
+    } else if (status.currentRiskLevel == 3) {
+      color = const Color(0xFFB71C1C);
+      icon = Icons.warning_amber_rounded;
+    } else if (status.currentRiskLevel == 2) {
+      color = Colors.deepOrange;
+      icon = Icons.warning_amber_rounded;
+    } else {
+      color = Colors.green;
+      icon = Icons.verified_user;
+    }
+
+    final distanceText = status.distanceFromRouteMeters > 0
+        ? ' (${status.distanceFromRouteMeters.toStringAsFixed(0)} m)'
+        : '';
+    // No width: double.infinity here: this banner sits in a loose-width
+    // Positioned card, where an infinite width breaks Flex layout of the
+    // whole card (Row below already expands to the available width).
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      // Flexible (not Expanded) + min main axis: this banner lives inside a
+      // Visibility(maintainSize: false), which lays hidden children out
+      // with unbounded width — an Expanded child can never be sized there
+      // and silently collapses the whole banner on-device.
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              '${status.message}$distanceText  Zone: ${status.riskLabel}',
+              style: TextStyle(
+                fontSize: 10,
+                color: color,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1060,19 +1348,39 @@ class _TravelStatusCard extends StatelessWidget {
   final double speedKmh;
   final double safetyScore;
 
+  // Rich route-risk summary (integrate-asmitha-data): shown when a scored
+  // route exists; null/zero on the legacy fallback path.
+  final String? maxLevelLabel;
+  final String? dominantLevelLabel;
+  final int sampleCount;
+  final Map<int, int> levelCounts;
+
+  // Corridor monitoring banner (integrate-asmitha-data).
+  final CorridorMonitorStatus corridorStatus;
+  final bool showCorridor;
+
   const _TravelStatusCard({
     required this.modeText,
     required this.speedKmh,
     required this.safetyScore,
+    this.maxLevelLabel,
+    this.dominantLevelLabel,
+    this.sampleCount = 0,
+    this.levelCounts = const {},
+    this.corridorStatus = CorridorMonitorStatus.unknown,
+    this.showCorridor = false,
   });
+
+  int _countFor(int level) => levelCounts[level] ?? 0;
 
   @override
   Widget build(BuildContext context) {
     final scoreColor = safetyScore >= 80.0
         ? Colors.green
         : safetyScore >= 50.0
-            ? Colors.orange
-            : Colors.red;
+        ? Colors.orange
+        : Colors.red;
+    final bodySmall = Theme.of(context).textTheme.bodySmall;
     return Card(
       elevation: 4,
       child: Padding(
@@ -1081,31 +1389,59 @@ class _TravelStatusCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              modeText,
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
+            Text(modeText, style: Theme.of(context).textTheme.titleSmall),
             const SizedBox(height: 4),
-            Text(
-              'Speed ${speedKmh.toStringAsFixed(1)} km/h',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+            Text('Speed ${speedKmh.toStringAsFixed(1)} km/h', style: bodySmall),
             const SizedBox(height: 4),
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  'Route safety ',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
+                Text('Route safety ', style: bodySmall),
                 Text(
                   '${safetyScore.toStringAsFixed(0)}/100',
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.copyWith(color: scoreColor, fontWeight: FontWeight.bold),
+                  style: bodySmall?.copyWith(
+                    color: scoreColor,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ],
+            ),
+            // Always-present subtrees toggled with Visibility (stable element
+            // tree): conditionally inserting these children when the route
+            // calculation landed made them paint at the card top on-device.
+            Visibility(
+              visible: sampleCount > 0,
+              maintainSize: false,
+              maintainAnimation: true,
+              maintainState: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(height: 4),
+                  Text(
+                    'Max risk: ${maxLevelLabel ?? 'Unknown'}  '
+                    'Dominant: ${dominantLevelLabel ?? 'Unknown'}',
+                    style: bodySmall,
+                  ),
+                  Text(
+                    'Samples: $sampleCount  '
+                    'C:${_countFor(3)} H:${_countFor(2)} '
+                    'M:${_countFor(1)} L:${_countFor(0)}',
+                    style: bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            Visibility(
+              visible: showCorridor,
+              maintainSize: false,
+              maintainAnimation: true,
+              maintainState: true,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: _CorridorStatusBanner(status: corridorStatus),
+              ),
             ),
           ],
         ),
